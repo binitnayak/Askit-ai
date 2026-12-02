@@ -754,7 +754,43 @@ function App() {
         }),
       });
 
-      if (!response.ok || !response.body) {
+      if (response.status === 404 || !response.body) {
+        const fallbackResponse = await apiFetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            question: userQuestion,
+            conversation_id: activeConvId,
+          }),
+        });
+        const fallbackData = await parseResponseData(fallbackResponse);
+        if (!fallbackResponse.ok || fallbackData.success === false) {
+          setMessages((previous) => [
+            ...previous,
+            {
+              role: "assistant",
+              content: getErrorMessage(
+                fallbackData,
+                "I couldn't process that request."
+              ),
+              error: true,
+            },
+          ]);
+          return;
+        }
+        setMessages((previous) => [
+          ...previous,
+          {
+            role: "assistant",
+            content:
+              fallbackData.answer || "I couldn't generate an answer.",
+          },
+        ]);
+        await loadConversations();
+        return;
+      }
+
+      if (!response.ok) {
         const data = await parseResponseData(response);
         setMessages((previous) => [
           ...previous,
