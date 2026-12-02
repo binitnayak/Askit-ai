@@ -6,11 +6,11 @@ import socket
 import sqlite3
 import zipfile
 from datetime import datetime
+from html.parser import HTMLParser
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 
 import requests
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -957,8 +957,48 @@ def validate_public_url(raw_url: str) -> str:
     return parsed.geturl()
 
 
+class ReadableHTMLParser(HTMLParser):
+    """Lightweight stdlib HTML text extractor that skips scripts/styles/nav."""
+
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "iframe", "nav", "footer"}
+    BLOCK_TAGS = {"p", "div", "section", "article", "li", "h1", "h2", "h3", "h4", "br", "tr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._in_title = False
+        self.title_parts: list[str] = []
+        self.text_parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag == "title" and self._skip_depth == 0:
+            self._in_title = True
+        elif tag in self.BLOCK_TAGS and self._skip_depth == 0:
+            self.text_parts.append("\n")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in self.SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in self.BLOCK_TAGS and self._skip_depth == 0:
+            self.text_parts.append("\n")
+
+    def handle_data(self, data):
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.title_parts.append(data)
+        else:
+            self.text_parts.append(data)
+
+
 def fetch_web_article_text(url: str) -> tuple[str, str]:
-    """Download an HTML page and extract title + readable text."""
+    """Download an HTML page and extract title + readable text using stdlib HTMLParser."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (compatible; AskItBot/1.0; +https://askit-frontend.vercel.app)"
@@ -978,20 +1018,13 @@ def fetch_web_article_text(url: str) -> tuple[str, str]:
         chunks.append(chunk)
 
     html = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
-    soup = BeautifulSoup(html, "html.parser")
+    parser = ReadableHTMLParser()
+    parser.feed(html)
+    parser.close()
 
-    page_title = ""
-    if soup.title and soup.title.string:
-        page_title = " ".join(soup.title.string.split())
-
-    for tag in soup(["script", "style", "noscript", "svg", "iframe", "nav", "footer"]):
-        tag.decompose()
-
-    main_node = soup.find("article") or soup.find("main") or soup.body or soup
-    lines = [
-        " ".join(line.split())
-        for line in main_node.get_text("\n").splitlines()
-    ]
+    page_title = " ".join("".join(parser.title_parts).split())
+    raw_text = "".join(parser.text_parts)
+    lines = [" ".join(line.split()) for line in raw_text.splitlines()]
     clean_text = "\n".join(line for line in lines if line)
     return page_title or urlparse(url).netloc, clean_text
 
