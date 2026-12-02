@@ -17,7 +17,29 @@ RETRIEVER_K = 4
 MAX_HISTORY_MESSAGES = 6
 MAX_CONTEXT_CHARS = 24000
 MAX_HISTORY_CHARS = 8000
-MAX_TOKENS = 1200
+MAX_TOKENS = 700
+
+
+def response_language_instruction(query: str) -> str:
+    """Choose the response script from the user's latest message."""
+
+    normalized = f" {query.lower()} "
+    hinglish_markers = (
+        " kya ", " ka ", " ki ", " ke ", " hai ", " hain ",
+        " mera ", " meri ", " mujhe ", " tum ", " aap ", " woh ",
+        " yeh ", " isme ", " iska ", " batao ", " samjhao ",
+    )
+
+    if any("\u0900" <= character <= "\u097f" for character in query):
+        return "Reply in Devanagari Hindi."
+
+    if any(marker in normalized for marker in hinglish_markers):
+        return (
+            "Reply in natural Hinglish written only with Latin/Roman letters. "
+            "Do not use Devanagari characters."
+        )
+
+    return "Reply in English."
 
 
 # ==================================================
@@ -220,7 +242,9 @@ CONVERSATION:
   the conversation history when possible.
 - A greeting should receive a short, friendly greeting.
 - If the user says "explain in English", explain the relevant
-  previous topic in English instead of asking them to repeat it.
+  previous topic in English instead of asking them to repeat it. Re-check
+  the source context and correct an earlier answer if it over-interpreted
+  the source; do not merely translate an unsupported claim.
 - Treat earlier assistant responses as conversation history,
   not as proof that a claim is factually correct.
 
@@ -228,6 +252,17 @@ DOCUMENT AND VIDEO ACCURACY:
 - When the question concerns an uploaded document or video, use the
   retrieved source context as the primary evidence.
 - Never claim that the source says something unsupported by context.
+- Do not turn separate dialogue lines into a single speech, plot, or
+  message unless the context clearly establishes that connection.
+- For a video transcript containing unrelated lines, scene changes, or
+  markers such as "[music]", describe it as a montage or compilation of
+  clips. Do not call it inspirational, emotional, cinematic, or
+  motivational unless the transcript itself makes that clear.
+- Distinguish what is directly present in the transcript from an
+  interpretation. Prefer concrete details (people, events, and repeated
+  topics) over broad themes.
+- Do not claim to have seen visuals, speakers, or actions that are not
+  stated in the transcript.
 - If the answer cannot be established from the supplied context,
   clearly say that the available excerpts do not provide enough
   information.
@@ -241,6 +276,10 @@ ANSWER LENGTH:
 - Greeting: one short sentence.
 - Simple factual question: direct answer.
 - "What is in this document?": a concise overview with key topics.
+- "What is inside this video?": state whether it is a continuous scene
+  or a compilation, then summarize only the concrete dialogue/topics
+  present in the transcript. Mention uncertainty where the transcript
+  cannot establish the visual context.
 - "Explain in detail": a structured, detailed explanation.
 - Coding questions: practical, accurate answers with code when needed.
 
@@ -263,6 +302,8 @@ CONVERSATIONAL RESPONSE RULES:
         # USER MESSAGE
         # ------------------------------------------
 
+        language_instruction = response_language_instruction(query)
+
         user_prompt = f"""
 RECENT CONVERSATION:
 {history_text}
@@ -272,6 +313,9 @@ RETRIEVED DOCUMENT / VIDEO CONTEXT:
 
 CURRENT QUESTION:
 {query}
+
+REQUIRED RESPONSE LANGUAGE AND SCRIPT:
+{language_instruction}
 
 Answer the current question directly. Use the conversation history
 to understand follow-ups, and follow the requested language.
@@ -297,7 +341,7 @@ to understand follow-ups, and follow the requested language.
                             "content": user_prompt,
                         },
                     ],
-                    temperature=0.3,
+                    temperature=0.1,
                     max_tokens=MAX_TOKENS,
                     stream=False,
                 )
