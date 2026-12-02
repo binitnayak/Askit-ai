@@ -3,8 +3,27 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import "./App.css";
 
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const API_URL = (
+  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
+
+const parseResponseData = async (response) => {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (text.trim().startsWith("<")) {
+      return {
+        error: "Backend server is waking up or unavailable. Please try again in a few seconds.",
+      };
+    }
+    return { error: text };
+  }
+};
+
+const getErrorMessage = (data, fallback) =>
+  data?.error || data?.detail || fallback;
 
 function App() {
   const [youtubeUrl, setYoutubeUrl] = useState("");
@@ -15,7 +34,6 @@ function App() {
 
   const [sourceLoaded, setSourceLoaded] = useState(false);
   const [sourceName, setSourceName] = useState("");
-  const [sourceType, setSourceType] = useState("");
 
   const [loadingYoutube, setLoadingYoutube] = useState(false);
   const [loadingPdf, setLoadingPdf] = useState(false);
@@ -35,10 +53,13 @@ function App() {
       setLoadingConversations(true);
 
       const response = await fetch(`${API_URL}/conversations`);
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        console.error("Could not load conversations:", data.error);
+        console.error(
+          "Could not load conversations:",
+          getErrorMessage(data, `HTTP ${response.status}`)
+        );
         return;
       }
 
@@ -51,8 +72,40 @@ function App() {
   }, []);
 
   useEffect(() => {
-    loadConversations();
-  }, [loadConversations]);
+    let active = true;
+
+    fetch(`${API_URL}/conversations`)
+      .then(async (response) => ({
+        ok: response.ok,
+        status: response.status,
+        data: await parseResponseData(response),
+      }))
+      .then(({ ok, status, data }) => {
+        if (!active) return;
+        if (!ok || data.success === false) {
+          console.error(
+            "Could not load conversations:",
+            getErrorMessage(data, `HTTP ${status}`)
+          );
+          return;
+        }
+        setConversations(data.conversations || []);
+      })
+      .catch((error) => {
+        if (active) {
+          console.error("Load conversations error:", error);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingConversations(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({
@@ -102,7 +155,7 @@ function App() {
         body: JSON.stringify({ title: "New Chat" }),
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
       if (response.ok && data.success !== false) {
         const newId = data.conversation_id ?? data.conversation?.id ?? data.id;
         if (newId) {
@@ -122,7 +175,6 @@ function App() {
     setQuestion("");
     setSourceLoaded(false);
     setSourceName("");
-    setSourceType("");
     setYoutubeUrl("");
     setCopiedIndex(null);
 
@@ -139,10 +191,10 @@ function App() {
         body: JSON.stringify({ title: "New Chat" }),
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Could not create a new conversation.");
+        alert(getErrorMessage(data, "Could not create a new conversation."));
         return;
       }
 
@@ -154,7 +206,6 @@ function App() {
       setQuestion("");
       setSourceLoaded(false);
       setSourceName("");
-      setSourceType("");
       setYoutubeUrl("");
       setCopiedIndex(null);
       closeMobileSidebar();
@@ -173,10 +224,10 @@ function App() {
   const openConversation = async (id) => {
     try {
       const response = await fetch(`${API_URL}/conversations/${id}`);
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Could not open conversation.");
+        alert(getErrorMessage(data, "Could not open conversation."));
         return;
       }
 
@@ -193,7 +244,6 @@ function App() {
       const currentSourceType = conversation.source_type || "";
 
       setSourceName(currentSourceName);
-      setSourceType(currentSourceType);
       setSourceLoaded(
         Boolean(
           conversation.source_loaded ||
@@ -242,10 +292,10 @@ function App() {
         }
       );
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Could not rename conversation.");
+        alert(getErrorMessage(data, "Could not rename conversation."));
         return;
       }
 
@@ -266,10 +316,10 @@ function App() {
         method: "DELETE",
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Could not delete conversation.");
+        alert(getErrorMessage(data, "Could not delete conversation."));
         return;
       }
 
@@ -336,16 +386,15 @@ function App() {
         }),
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Unable to load YouTube video.");
+        alert(getErrorMessage(data, "Unable to load YouTube video."));
         return;
       }
 
       setConversationId(data.conversation_id ?? activeConvId);
       setSourceLoaded(true);
-      setSourceType("youtube");
       setSourceName(`YouTube video · ${videoId}`);
       setMessages([
         {
@@ -402,16 +451,15 @@ function App() {
         body: formData,
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(data.error || "Unable to process this document.");
+        alert(getErrorMessage(data, "Unable to process this document."));
         return;
       }
 
       setConversationId(data.conversation_id ?? activeConvId);
       setSourceLoaded(true);
-      setSourceType(isPdf ? "pdf" : "txt");
       setSourceName(file.name);
       setMessages([
         {
@@ -469,14 +517,14 @@ function App() {
         }),
       });
 
-      const data = await response.json();
+      const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
         setMessages((previous) => [
           ...previous,
           {
             role: "assistant",
-            content: data.error || "I couldn't process that request.",
+            content: getErrorMessage(data, "I couldn't process that request."),
             error: true,
           },
         ]);
@@ -529,7 +577,7 @@ function App() {
     }
   };
 
-  const useSuggestion = (text) => {
+  const applySuggestion = (text) => {
     setQuestion(text);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -836,18 +884,18 @@ function App() {
               <div className="suggestion-heading">OR TRY ASKING</div>
               <div className="suggestions">
                 <button
-                  onClick={() => useSuggestion("Summarize this content")}
+                  onClick={() => applySuggestion("Summarize this content")}
                 >
                   <span>✳</span> Summarize
                 </button>
                 <button
-                  onClick={() => useSuggestion("What are the main points?")}
+                  onClick={() => applySuggestion("What are the main points?")}
                 >
                   <span>≡</span> Find key points
                 </button>
                 <button
                   onClick={() =>
-                    useSuggestion("Explain this in simple language")
+                    applySuggestion("Explain this in simple language")
                   }
                 >
                   <span>◌</span> Explain simply

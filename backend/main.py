@@ -48,6 +48,7 @@ app.add_middleware(
         "https://askit-frontend.vercel.app",
         "https://askit-frontend-git-main-binitnayaks-projects.vercel.app",
     ],
+    allow_origin_regex=r"https://askit-frontend.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -61,8 +62,9 @@ DB_NAME = "askit.db"
 
 
 def get_db():
-    conn = sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, timeout=15.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -544,9 +546,9 @@ def get_youtube_transcript(
 
         conversation_id = request.conversation_id
 
-        # If frontend didn't provide conversation
+        # If frontend didn't provide conversation or DB reset wiped it,
         # create one automatically
-        if conversation_id is None:
+        if conversation_id is None or get_conversation(conversation_id) is None:
             conversation_id = create_conversation(
                 title="YouTube Chat"
             )
@@ -757,8 +759,8 @@ async def upload_document(
                 "error": "Uploaded file is empty."
             }
 
-        # Create conversation if needed
-        if conversation_id is None:
+        # Create conversation if needed (or if ephemeral DB was reset)
+        if conversation_id is None or get_conversation(conversation_id) is None:
 
             conversation_id = create_conversation(
                 title=file.filename
