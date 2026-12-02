@@ -530,6 +530,12 @@ function App() {
       const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
+        if (response.status === 404) {
+          alert(
+            "Website reader endpoint (/web) is not live on Render yet. Please deploy the latest commit in your Render Dashboard."
+          );
+          return;
+        }
         alert(getErrorMessage(data, "Unable to load website content."));
         return;
       }

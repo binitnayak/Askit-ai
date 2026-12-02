@@ -9,5 +9,4 @@ beautifulsoup4
 groq
 
 pypdf
-python-docx
 youtube-transcript-api
