@@ -17,12 +17,9 @@ from youtube_transcript_api._errors import (
     VideoUnavailable,
 )
 
-from langchain_community.vectorstores import FAISS
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 from pypdf import PdfReader
 
+from core.lightweight_retriever import LightweightVectorStore
 from core.rag_engine import (
     build_rag_chain,
     ask_question_stream,
@@ -138,37 +135,7 @@ class ConversationRequest(BaseModel):
 
 
 # =========================================================
-# EMBEDDINGS + SPLITTER
-# =========================================================
-
-# IMPORTANT:
-# Embedding model ko startup par load nahi karenge.
-# Ye sirf tab load hoga jab document/YouTube indexing
-# actually start hogi.
-
-embeddings = None
-
-
-def get_embeddings():
-    global embeddings
-
-    if embeddings is None:
-        embeddings = HuggingFaceEmbeddings(
-            model_name="all-MiniLM-L6-v2"
-        )
-
-    return embeddings
-
-
-splitter = RecursiveCharacterTextSplitter(
-    chunk_size=800,
-    chunk_overlap=120,
-    separators=["\n\n", "\n", ". ", " ", ""],
-)
-
-
-# =========================================================
-# VECTOR STORE
+# LIGHTWEIGHT RETRIEVAL
 # =========================================================
 
 def create_vector_store(text: str):
@@ -177,17 +144,13 @@ def create_vector_store(text: str):
     if not text or not text.strip():
         raise Exception("Document text is empty.")
 
-    chunks = splitter.split_text(text)
+    vector_store = LightweightVectorStore.from_text(text)
+    chunks_count = len(vector_store)
 
-    if not chunks:
+    if not chunks_count:
         raise Exception("Could not create text chunks.")
 
-    vector_store = FAISS.from_texts(
-        chunks,
-        get_embeddings()
-    )
-
-    return len(chunks)
+    return chunks_count
 
 
 # =========================================================
