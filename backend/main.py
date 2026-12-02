@@ -1,12 +1,21 @@
 import io
+import ipaddress
+import json
 import os
+import socket
 import sqlite3
+import zipfile
 from datetime import datetime
+from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
 
 import requests
+from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import FastAPI, File, Form, Header, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from groq import Groq
 from pydantic import BaseModel
 
 from youtube_transcript_api import YouTubeTranscriptApi
@@ -86,11 +95,17 @@ def init_db():
             source_name TEXT,
             source_id TEXT,
             source_text TEXT,
+            client_id TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
         """
     )
+
+    cursor.execute("PRAGMA table_info(conversations)")
+    existing_columns = {row[1] for row in cursor.fetchall()}
+    if "client_id" not in existing_columns:
+        cursor.execute("ALTER TABLE conversations ADD COLUMN client_id TEXT")
 
     cursor.execute(
         """
@@ -129,6 +144,11 @@ active_conversation_id = None
 
 class YouTubeRequest(BaseModel):
     video_id: str
+    conversation_id: int | None = None
+
+
+class WebRequest(BaseModel):
+    url: str
     conversation_id: int | None = None
 
 
@@ -176,6 +196,7 @@ def create_conversation(
     source_name=None,
     source_id=None,
     source_text=None,
+    client_id=None,
 ):
     now = datetime.now().isoformat()
 
@@ -191,10 +212,11 @@ def create_conversation(
             source_name,
             source_id,
             source_text,
+            client_id,
             created_at,
             updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             title,
@@ -202,6 +224,7 @@ def create_conversation(
             source_name,
             source_id,
             source_text,
+            client_id,
             now,
             now,
         ),
@@ -213,6 +236,50 @@ def create_conversation(
     conn.close()
 
     return conversation_id
+
+
+def client_can_access(conversation, client_id: str | None) -> bool:
+    """Allow access if client_id matches or legacy conversation has no owner."""
+    if not conversation:
+        return False
+    owner = conversation.get("client_id")
+    if not owner or not client_id:
+        return True
+    return owner == client_id
+
+
+def index_and_save_source(
+    *,
+    conversation_id: int | None,
+    client_id: str | None,
+    source_type: str,
+    source_name: str,
+    source_id: str | None,
+    text: str,
+    title: str | None = None,
+) -> tuple[int, int]:
+    """Validate/create conversation, build vector index, and persist source text."""
+    global active_conversation_id
+
+    existing = get_conversation(conversation_id) if conversation_id is not None else None
+    if existing is None or not client_can_access(existing, client_id):
+        conversation_id = create_conversation(
+            title=(title or source_name)[:60],
+            client_id=client_id,
+        )
+
+    chunks_count = create_vector_store(text)
+
+    update_conversation_source(
+        conversation_id=conversation_id,
+        source_type=source_type,
+        source_name=source_name,
+        source_id=source_id,
+        source_text=text,
+    )
+    update_title(conversation_id, (title or source_name)[:60])
+    active_conversation_id = conversation_id
+    return conversation_id, chunks_count
 
 
 def update_conversation_source(
@@ -276,13 +343,24 @@ def update_title(conversation_id, title):
 
 
 @app.put("/conversations/{conversation_id}/rename")
-def rename_conversation(conversation_id: int, data: dict):
+def rename_conversation(
+    conversation_id: int,
+    data: dict,
+    x_client_id: str | None = Header(default=None),
+):
     title = data.get("title", "").strip()
 
     if not title:
         return {
             "success": False,
             "error": "Title cannot be empty."
+        }
+
+    conversation = get_conversation(conversation_id)
+    if not client_can_access(conversation, x_client_id):
+        return {
+            "success": False,
+            "error": "Conversation not found."
         }
 
     update_title(conversation_id, title)
@@ -410,9 +488,13 @@ def health():
 # =========================================================
 
 @app.post("/conversations")
-def new_conversation(request: ConversationRequest):
+def new_conversation(
+    request: ConversationRequest,
+    x_client_id: str | None = Header(default=None),
+):
     conversation_id = create_conversation(
-        title=request.title or "New Chat"
+        title=request.title or "New Chat",
+        client_id=(x_client_id or "").strip() or None,
     )
 
     return {
@@ -427,23 +509,43 @@ def new_conversation(request: ConversationRequest):
 # =========================================================
 
 @app.get("/conversations")
-def get_all_conversations():
+def get_all_conversations(x_client_id: str | None = Header(default=None)):
     conn = get_db()
     cursor = conn.cursor()
 
-    cursor.execute(
-        """
-        SELECT
-            id,
-            title,
-            source_type,
-            source_name,
-            created_at,
-            updated_at
-        FROM conversations
-        ORDER BY updated_at DESC
-        """
-    )
+    client_id = (x_client_id or "").strip()
+    if client_id:
+        cursor.execute(
+            """
+            SELECT
+                id,
+                title,
+                source_type,
+                source_name,
+                source_id,
+                created_at,
+                updated_at
+            FROM conversations
+            WHERE client_id = ?
+            ORDER BY updated_at DESC
+            """,
+            (client_id,),
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT
+                id,
+                title,
+                source_type,
+                source_name,
+                source_id,
+                created_at,
+                updated_at
+            FROM conversations
+            ORDER BY updated_at DESC
+            """
+        )
 
     rows = cursor.fetchall()
 
@@ -463,7 +565,10 @@ def get_all_conversations():
 # =========================================================
 
 @app.get("/conversations/{conversation_id}")
-def get_one_conversation(conversation_id: int):
+def get_one_conversation(
+    conversation_id: int,
+    x_client_id: str | None = Header(default=None),
+):
     global vector_store
     global active_conversation_id
 
@@ -471,7 +576,7 @@ def get_one_conversation(conversation_id: int):
         conversation_id
     )
 
-    if not conversation:
+    if not client_can_access(conversation, (x_client_id or "").strip() or None):
         return {
             "success": False,
             "error": "Conversation not found."
@@ -501,9 +606,21 @@ def get_one_conversation(conversation_id: int):
 # =========================================================
 
 @app.delete("/conversations/{conversation_id}")
-def delete_conversation(conversation_id: int):
+def delete_conversation(
+    conversation_id: int,
+    x_client_id: str | None = Header(default=None),
+):
     global vector_store
     global active_conversation_id
+
+    conversation = get_conversation(conversation_id)
+    if conversation and not client_can_access(
+        conversation, (x_client_id or "").strip() or None
+    ):
+        return {
+            "success": False,
+            "error": "Conversation not found."
+        }
 
     conn = get_db()
     cursor = conn.cursor()
@@ -675,10 +792,9 @@ def fetch_youtube_transcript_via_gemini(video_id: str) -> str | None:
 
 @app.post("/youtube")
 def get_youtube_transcript(
-    request: YouTubeRequest
+    request: YouTubeRequest,
+    x_client_id: str | None = Header(default=None),
 ):
-    global active_conversation_id
-
     try:
 
         video_id = request.video_id.strip()
@@ -688,15 +804,7 @@ def get_youtube_transcript(
                 "error": "YouTube video ID is empty."
             }
 
-        conversation_id = request.conversation_id
-
-        # If frontend didn't provide conversation or DB reset wiped it,
-        # create one automatically
-        if conversation_id is None or get_conversation(conversation_id) is None:
-            conversation_id = create_conversation(
-                title="YouTube Chat"
-            )
-
+        client_id = (x_client_id or "").strip() or None
         api, proxy_enabled = create_youtube_api()
         text = ""
         fallback_reason = None
@@ -775,30 +883,22 @@ def get_youtube_transcript(
             else:
                 raise Exception("Transcript is empty.")
 
-        chunks_count = create_vector_store(
-            text
-        )
-
-        update_conversation_source(
-            conversation_id=conversation_id,
+        conversation_id, chunks_count = index_and_save_source(
+            conversation_id=request.conversation_id,
+            client_id=client_id,
             source_type="youtube",
             source_name=f"YouTube: {video_id}",
             source_id=video_id,
-            source_text=text,
+            text=text,
         )
-
-        update_title(
-            conversation_id,
-            f"YouTube: {video_id}"
-        )
-
-        active_conversation_id = conversation_id
 
         return {
             "success": True,
             "conversation_id": conversation_id,
             "video_id": request.video_id,
             "source_type": "youtube",
+            "source_name": f"YouTube: {video_id}",
+            "source_id": video_id,
             "chunks": chunks_count,
             "message": (
                 "YouTube transcript loaded "
@@ -820,158 +920,264 @@ def get_youtube_transcript(
 
 
 # =========================================================
-# PDF / TXT
+# WEBSITE / ARTICLE URL
 # =========================================================
+
+MAX_WEB_BYTES = 5 * 1024 * 1024
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".ogg", ".webm")
+
+
+def validate_public_url(raw_url: str) -> str:
+    """Validate URL scheme and reject private/loopback/link-local addresses."""
+    parsed = urlparse((raw_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Please enter a valid http/https website URL.")
+
+    hostname = parsed.hostname.lower()
+    if hostname in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("Localhost URLs are not allowed.")
+
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve hostname: {hostname}") from exc
+
+    for _, _, _, _, sockaddr in addr_info:
+        ip_obj = ipaddress.ip_address(sockaddr[0])
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+        ):
+            raise ValueError("Private or internal network URLs are not allowed.")
+
+    return parsed.geturl()
+
+
+def fetch_web_article_text(url: str) -> tuple[str, str]:
+    """Download an HTML page and extract title + readable text."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (compatible; AskItBot/1.0; +https://askit-frontend.vercel.app)"
+        )
+    }
+    response = requests.get(url, headers=headers, timeout=20, stream=True)
+    response.raise_for_status()
+
+    chunks = []
+    downloaded = 0
+    for chunk in response.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        downloaded += len(chunk)
+        if downloaded > MAX_WEB_BYTES:
+            break
+        chunks.append(chunk)
+
+    html = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+    soup = BeautifulSoup(html, "html.parser")
+
+    page_title = ""
+    if soup.title and soup.title.string:
+        page_title = " ".join(soup.title.string.split())
+
+    for tag in soup(["script", "style", "noscript", "svg", "iframe", "nav", "footer"]):
+        tag.decompose()
+
+    main_node = soup.find("article") or soup.find("main") or soup.body or soup
+    lines = [
+        " ".join(line.split())
+        for line in main_node.get_text("\n").splitlines()
+    ]
+    clean_text = "\n".join(line for line in lines if line)
+    return page_title or urlparse(url).netloc, clean_text
+
+
+@app.post("/web")
+def load_website(
+    request: WebRequest,
+    x_client_id: str | None = Header(default=None),
+):
+    try:
+        safe_url = validate_public_url(request.url)
+        client_id = (x_client_id or "").strip() or None
+
+        page_title, text = fetch_web_article_text(safe_url)
+        if not text.strip():
+            return {
+                "success": False,
+                "error": "No readable text found on this webpage.",
+            }
+
+        conversation_id, chunks_count = index_and_save_source(
+            conversation_id=request.conversation_id,
+            client_id=client_id,
+            source_type="web",
+            source_name=page_title[:80],
+            source_id=safe_url,
+            text=text,
+            title=page_title[:60],
+        )
+
+        return {
+            "success": True,
+            "conversation_id": conversation_id,
+            "source_name": page_title[:80],
+            "source_type": "web",
+            "source_id": safe_url,
+            "chunks": chunks_count,
+            "message": "Website loaded and indexed successfully.",
+        }
+
+    except Exception as e:
+        print("Web Error:", str(e))
+        return {
+            "success": False,
+            "error": str(e),
+        }
+
+
+# =========================================================
+# DOCUMENT & AUDIO UPLOAD (PDF / TXT / DOCX / AUDIO)
+# =========================================================
+
+def extract_docx_text(file_bytes: bytes) -> str:
+    """Extract text from a .docx file using python-docx with XML fallback."""
+    try:
+        from docx import Document
+
+        doc = Document(io.BytesIO(file_bytes))
+        parts = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                row_text = " | ".join(
+                    cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()
+                )
+                if row_text:
+                    parts.append(row_text)
+        return "\n".join(parts)
+    except ImportError:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as archive:
+            xml_bytes = archive.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        texts = [node.text for node in root.iter() if node.tag.endswith("}t") and node.text]
+        return " ".join(texts)
+
+
+def transcribe_audio_bytes(filename: str, file_bytes: bytes) -> str:
+    """Transcribe audio bytes via Groq Whisper."""
+    if len(file_bytes) > MAX_AUDIO_BYTES:
+        raise Exception("Audio file exceeds the 25 MB upload limit.")
+
+    api_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if not api_key:
+        raise Exception("GROQ_API_KEY is missing. Please configure GROQ_API_KEY on Render.")
+
+    whisper_model = os.getenv("WHISPER_MODEL", "whisper-large-v3-turbo").strip()
+    client = Groq(api_key=api_key)
+    transcription = client.audio.transcriptions.create(
+        file=(filename, file_bytes),
+        model=whisper_model,
+    )
+    transcript_text = getattr(transcription, "text", None) or (
+        transcription.get("text") if isinstance(transcription, dict) else ""
+    )
+    return (transcript_text or "").strip()
+
 
 @app.post("/document")
 async def upload_document(
     file: UploadFile = File(...),
     conversation_id: int | None = Form(None),
+    x_client_id: str | None = Header(default=None),
 ):
-
-    global active_conversation_id
-
     try:
-
         if not file.filename:
-
             return {
                 "success": False,
                 "error": "No file selected."
             }
 
         filename = file.filename.lower()
+        is_pdf = filename.endswith(".pdf")
+        is_txt = filename.endswith(".txt")
+        is_docx = filename.endswith(".docx")
+        is_audio = filename.endswith(AUDIO_EXTENSIONS)
 
-        if not (
-            filename.endswith(".pdf")
-            or filename.endswith(".txt")
-        ):
-
+        if not (is_pdf or is_txt or is_docx or is_audio):
             return {
                 "success": False,
                 "error": (
-                    "Only PDF and TXT files are supported."
+                    "Supported formats: PDF, TXT, DOCX, MP3, WAV, M4A, OGG, WEBM."
                 ),
             }
 
         file_bytes = await file.read()
-
         if not file_bytes:
-
             return {
                 "success": False,
                 "error": "Uploaded file is empty."
             }
 
-        # Create conversation if needed (or if ephemeral DB was reset)
-        if conversation_id is None or get_conversation(conversation_id) is None:
-
-            conversation_id = create_conversation(
-                title=file.filename
-            )
-
-        # TXT
-        if filename.endswith(".txt"):
-
+        if is_txt:
             try:
-
-                text = file_bytes.decode(
-                    "utf-8"
-                )
-
+                text = file_bytes.decode("utf-8")
             except UnicodeDecodeError:
-
-                text = file_bytes.decode(
-                    "latin-1"
-                )
-
-        # PDF
-        else:
-
+                text = file_bytes.decode("latin-1")
+            source_type = "txt"
+        elif is_docx:
             try:
-
-                pdf_file = io.BytesIO(
-                    file_bytes
-                )
-
-                reader = PdfReader(
-                    pdf_file
-                )
-
-                pages = []
-
-                for page in reader.pages:
-
-                    page_text = page.extract_text()
-
-                    if page_text:
-                        pages.append(
-                            page_text
-                        )
-
-                text = "\n\n".join(
-                    pages
-                )
-
+                text = extract_docx_text(file_bytes)
             except Exception as e:
-
-                raise Exception(
-                    f"Could not read PDF: {str(e)}"
-                )
+                raise Exception(f"Could not read DOCX: {str(e)}")
+            source_type = "docx"
+        elif is_audio:
+            text = transcribe_audio_bytes(file.filename, file_bytes)
+            source_type = "audio"
+        else:
+            try:
+                reader = PdfReader(io.BytesIO(file_bytes))
+                pages = [
+                    page_text
+                    for page in reader.pages
+                    if (page_text := page.extract_text())
+                ]
+                text = "\n\n".join(pages)
+            except Exception as e:
+                raise Exception(f"Could not read PDF: {str(e)}")
+            source_type = "pdf"
 
         if not text.strip():
-
             return {
                 "success": False,
-                "error": (
-                    "No readable text found "
-                    "inside this document."
-                ),
+                "error": "No readable text or speech found inside this file.",
             }
 
-        chunks_count = create_vector_store(
-            text
-        )
-
-        source_type = (
-            "pdf"
-            if filename.endswith(".pdf")
-            else "txt"
-        )
-
-        update_conversation_source(
+        client_id = (x_client_id or "").strip() or None
+        conversation_id, chunks_count = index_and_save_source(
             conversation_id=conversation_id,
+            client_id=client_id,
             source_type=source_type,
             source_name=file.filename,
             source_id=None,
-            source_text=text,
+            text=text,
         )
-
-        update_title(
-            conversation_id,
-            file.filename
-        )
-
-        active_conversation_id = conversation_id
 
         return {
             "success": True,
             "conversation_id": conversation_id,
             "filename": file.filename,
+            "source_name": file.filename,
             "source_type": source_type,
             "chunks": chunks_count,
-            "message": (
-                "Document loaded and indexed successfully."
-            ),
+            "message": "File loaded and indexed successfully.",
         }
 
     except Exception as e:
-
-        print(
-            "Document Error:",
-            str(e)
-        )
-
+        print("Document Error:", str(e))
         return {
             "success": False,
             "error": str(e)
@@ -979,13 +1185,33 @@ async def upload_document(
 
 
 # =========================================================
+# MICROPHONE VOICE TRANSCRIPTION
+# =========================================================
+
+@app.post("/transcribe")
+async def transcribe_voice(file: UploadFile = File(...)):
+    try:
+        file_bytes = await file.read()
+        if not file_bytes:
+            return {"success": False, "error": "Recorded audio is empty."}
+        text = transcribe_audio_bytes(file.filename or "voice.webm", file_bytes)
+        if not text:
+            return {"success": False, "error": "Could not detect speech in audio."}
+        return {"success": True, "text": text}
+    except Exception as e:
+        print("Transcribe Error:", str(e))
+        return {"success": False, "error": str(e)}
+
+
+# =========================================================
 # PASTED TRANSCRIPT / TEXT
 # =========================================================
 
 @app.post("/text")
-def upload_pasted_text(request: TextRequest):
-    global active_conversation_id
-
+def upload_pasted_text(
+    request: TextRequest,
+    x_client_id: str | None = Header(default=None),
+):
     try:
         text = (request.text or "").strip()
 
@@ -996,23 +1222,15 @@ def upload_pasted_text(request: TextRequest):
             }
 
         source_name = (request.title or "").strip() or "Pasted transcript"
-        conversation_id = request.conversation_id
-
-        if conversation_id is None or get_conversation(conversation_id) is None:
-            conversation_id = create_conversation(title=source_name[:60])
-
-        chunks_count = create_vector_store(text)
-
-        update_conversation_source(
-            conversation_id=conversation_id,
+        client_id = (x_client_id or "").strip() or None
+        conversation_id, chunks_count = index_and_save_source(
+            conversation_id=request.conversation_id,
+            client_id=client_id,
             source_type="text",
             source_name=source_name,
             source_id=None,
-            source_text=text,
+            text=text,
         )
-
-        update_title(conversation_id, source_name[:60])
-        active_conversation_id = conversation_id
 
         return {
             "success": True,
@@ -1032,134 +1250,123 @@ def upload_pasted_text(request: TextRequest):
 
 
 # =========================================================
-# CHAT
+# CHAT (STANDARD + STREAMING)
 # =========================================================
 
-@app.post("/chat")
-def chat(request: ChatRequest):
-
-    global vector_store
+def prepare_chat_context(request: ChatRequest, client_id: str | None):
+    """Validate conversation, restore retriever if needed, and build RAG state."""
     global active_conversation_id
 
+    conversation = get_conversation(request.conversation_id)
+    if not client_can_access(conversation, client_id):
+        return None, "Conversation not found."
+
+    if vector_store is None or active_conversation_id != request.conversation_id:
+        if conversation["source_text"]:
+            create_vector_store(conversation["source_text"])
+            active_conversation_id = request.conversation_id
+        else:
+            return None, "Please load a YouTube video, website, or document first."
+
+    question = request.question.strip()
+    if not question:
+        return None, "Question cannot be empty."
+
+    old_messages = get_messages(request.conversation_id)
+    chat_history = [
+        {"role": message["role"], "content": message["content"]}
+        for message in old_messages
+    ]
+    rag_package = build_rag_chain(vector_store)
+    return (question, old_messages, chat_history, rag_package), None
+
+
+def finalize_chat_messages(
+    conversation_id: int,
+    question: str,
+    answer: str,
+    old_messages: list,
+):
+    save_message(conversation_id, "user", question)
+    save_message(conversation_id, "assistant", answer)
+
+    if len(old_messages) == 0:
+        title = question[:45]
+        if len(question) > 45:
+            title += "..."
+        update_title(conversation_id, title)
+
+
+@app.post("/chat")
+def chat(
+    request: ChatRequest,
+    x_client_id: str | None = Header(default=None),
+):
     try:
+        client_id = (x_client_id or "").strip() or None
+        prepared, error = prepare_chat_context(request, client_id)
+        if error:
+            return {"success": False, "error": error}
 
-        conversation = get_conversation(
-            request.conversation_id
-        )
-
-        if not conversation:
-
-            return {
-                "success": False,
-                "error": "Conversation not found."
-            }
-
-        # Restore vector store if needed
-        if (
-            vector_store is None
-            or active_conversation_id
-            != request.conversation_id
-        ):
-
-            if conversation["source_text"]:
-
-                create_vector_store(
-                    conversation["source_text"]
-                )
-
-                active_conversation_id = (
-                    request.conversation_id
-                )
-
-            else:
-
-                return {
-                    "success": False,
-                    "error": (
-                        "Pehle koi YouTube video "
-                        "ya document load karo."
-                    ),
-                }
-
-        question = request.question.strip()
-
-        if not question:
-
-            return {
-                "success": False,
-                "error": "Question empty hai."
-            }
-
-        # Get old messages from SQLite
-        old_messages = get_messages(
-            request.conversation_id
-        )
-
-        chat_history = [
-            {
-                "role": message["role"],
-                "content": message["content"],
-            }
-            for message in old_messages
-        ]
-
-        rag_package = build_rag_chain(
-            vector_store
-        )
-
+        question, old_messages, chat_history, rag_package = prepared
         response_generator = ask_question_stream(
             rag_package,
             question,
             chat_history=chat_history,
         )
-
-        answer = "".join(
-            response_generator
-        )
-
-        # Save user message
-        save_message(
-            request.conversation_id,
-            "user",
-            question,
-        )
-
-        # Save AI message
-        save_message(
-            request.conversation_id,
-            "assistant",
-            answer,
-        )
-
-        # Automatically create title
-        if len(old_messages) == 0:
-
-            title = question[:45]
-
-            if len(question) > 45:
-                title += "..."
-
-            update_title(
-                request.conversation_id,
-                title,
-            )
+        answer = "".join(response_generator).strip()
+        finalize_chat_messages(request.conversation_id, question, answer, old_messages)
 
         return {
             "success": True,
             "answer": answer,
-            "conversation_id": (
-                request.conversation_id
-            ),
+            "conversation_id": request.conversation_id,
         }
 
     except Exception as e:
-
-        print(
-            "Chat Error:",
-            str(e)
-        )
-
+        print("Chat Error:", str(e))
         return {
             "success": False,
             "error": str(e)
         }
+
+
+@app.post("/chat/stream")
+def chat_stream(
+    request: ChatRequest,
+    x_client_id: str | None = Header(default=None),
+):
+    client_id = (x_client_id or "").strip() or None
+    prepared, error = prepare_chat_context(request, client_id)
+
+    def event_stream():
+        if error:
+            yield json.dumps({"type": "error", "error": error}) + "\n"
+            return
+
+        question, old_messages, chat_history, rag_package = prepared
+        chunks = []
+        try:
+            for token in ask_question_stream(
+                rag_package,
+                question,
+                chat_history=chat_history,
+            ):
+                if token:
+                    chunks.append(token)
+                    yield json.dumps({"type": "token", "content": token}) + "\n"
+
+            answer = "".join(chunks).strip() or "I couldn't generate an answer."
+            finalize_chat_messages(
+                request.conversation_id, question, answer, old_messages
+            )
+            yield json.dumps({
+                "type": "done",
+                "answer": answer,
+                "conversation_id": request.conversation_id,
+            }) + "\n"
+        except Exception as exc:
+            print("Chat Stream Error:", str(exc))
+            yield json.dumps({"type": "error", "error": str(exc)}) + "\n"
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")

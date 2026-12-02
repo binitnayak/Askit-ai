@@ -25,7 +25,56 @@ const parseResponseData = async (response) => {
 const getErrorMessage = (data, fallback) =>
   data?.error || data?.detail || fallback;
 
+const getClientId = () => {
+  try {
+    const existing = window.localStorage.getItem("askit_client_id");
+    if (existing) return existing;
+    const created =
+      window.crypto?.randomUUID?.() ||
+      `askit-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem("askit_client_id", created);
+    return created;
+  } catch {
+    return "askit-default";
+  }
+};
+
+const apiFetch = (path, options = {}) => {
+  const headers = new Headers(options.headers || {});
+  headers.set("X-Client-Id", getClientId());
+  return fetch(`${API_URL}${path}`, {
+    ...options,
+    headers,
+  });
+};
+
+const timestampToSeconds = (timestamp) => {
+  const parts = timestamp.split(":").map((part) => Number(part));
+  if (parts.some((n) => Number.isNaN(n))) return 0;
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return 0;
+};
+
+const linkifyYoutubeTimestamps = (markdown, sourceType, sourceId) => {
+  if (!markdown || sourceType !== "youtube" || !sourceId) return markdown;
+  return markdown.replace(
+    /(?<!\[)\b(\d{1,2}:\d{2}(?::\d{2})?)\b(?!\]\()/g,
+    (match) => {
+      const seconds = timestampToSeconds(match);
+      return `[${match}](https://www.youtube.com/watch?v=${encodeURIComponent(sourceId)}&t=${seconds}s)`;
+    }
+  );
+};
+
+const AUDIO_EXTENSIONS = [".mp3", ".wav", ".m4a", ".ogg", ".webm"];
+
 function App() {
+  const [urlMode, setUrlMode] = useState("youtube");
   const [youtubeUrl, setYoutubeUrl] = useState("");
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([]);
@@ -34,12 +83,16 @@ function App() {
 
   const [sourceLoaded, setSourceLoaded] = useState(false);
   const [sourceName, setSourceName] = useState("");
+  const [sourceType, setSourceType] = useState("");
+  const [sourceId, setSourceId] = useState("");
 
   const [loadingYoutube, setLoadingYoutube] = useState(false);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [loadingText, setLoadingText] = useState(false);
   const [loadingChat, setLoadingChat] = useState(false);
   const [loadingConversations, setLoadingConversations] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [transcribingMic, setTranscribingMic] = useState(false);
 
   const [showPasteText, setShowPasteText] = useState(false);
   const [pastedTitle, setPastedTitle] = useState("");
@@ -54,12 +107,15 @@ function App() {
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
   const pasteTextareaRef = useRef(null);
+  const urlInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
 
   const loadConversations = useCallback(async () => {
     try {
       setLoadingConversations(true);
 
-      const response = await fetch(`${API_URL}/conversations`);
+      const response = await apiFetch("/conversations");
       const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
@@ -81,7 +137,7 @@ function App() {
   useEffect(() => {
     let active = true;
 
-    fetch(`${API_URL}/conversations`)
+    apiFetch("/conversations")
       .then(async (response) => ({
         ok: response.ok,
         status: response.status,
@@ -156,7 +212,7 @@ function App() {
     if (conversationId !== null) return conversationId;
 
     try {
-      const response = await fetch(`${API_URL}/conversations`, {
+      const response = await apiFetch("/conversations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "New Chat" }),
@@ -182,6 +238,8 @@ function App() {
     setQuestion("");
     setSourceLoaded(false);
     setSourceName("");
+    setSourceType("");
+    setSourceId("");
     setYoutubeUrl("");
     setShowPasteText(false);
     setPastedTitle("");
@@ -196,7 +254,7 @@ function App() {
 
   const newChat = async () => {
     try {
-      const response = await fetch(`${API_URL}/conversations`, {
+      const response = await apiFetch("/conversations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "New Chat" }),
@@ -217,6 +275,8 @@ function App() {
       setQuestion("");
       setSourceLoaded(false);
       setSourceName("");
+      setSourceType("");
+      setSourceId("");
       setYoutubeUrl("");
       setShowPasteText(false);
       setPastedTitle("");
@@ -238,7 +298,7 @@ function App() {
 
   const openConversation = async (id) => {
     try {
-      const response = await fetch(`${API_URL}/conversations/${id}`);
+      const response = await apiFetch(`/conversations/${id}`);
       const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
@@ -257,8 +317,11 @@ function App() {
       const currentSourceName =
         conversation.source_name || conversation.document_name || "";
       const currentSourceType = conversation.source_type || "";
+      const currentSourceId = conversation.source_id || "";
 
       setSourceName(currentSourceName);
+      setSourceType(currentSourceType);
+      setSourceId(currentSourceId);
       setSourceLoaded(
         Boolean(
           conversation.source_loaded ||
@@ -300,8 +363,8 @@ function App() {
     }
 
     try {
-      const response = await fetch(
-        `${API_URL}/conversations/${id}/rename`,
+      const response = await apiFetch(
+        `/conversations/${id}/rename`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -329,7 +392,7 @@ function App() {
     if (!window.confirm("Delete this conversation?")) return;
 
     try {
-      const response = await fetch(`${API_URL}/conversations/${id}`, {
+      const response = await apiFetch(`/conversations/${id}`, {
         method: "DELETE",
       });
 
@@ -383,14 +446,7 @@ function App() {
     }
   };
 
-  const loadYoutube = async () => {
-    const urlValue = youtubeUrl.trim();
-
-    if (!urlValue) {
-      alert("Please paste a YouTube URL.");
-      return;
-    }
-
+  const loadYoutube = async (urlValue) => {
     const videoId = extractYoutubeId(urlValue);
 
     if (!videoId) {
@@ -404,7 +460,7 @@ function App() {
       setLoadingYoutube(true);
       setYoutubeNotice("");
 
-      const response = await fetch(`${API_URL}/youtube`, {
+      const response = await apiFetch("/youtube", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -431,7 +487,9 @@ function App() {
 
       setConversationId(data.conversation_id ?? activeConvId);
       setSourceLoaded(true);
-      setSourceName(`YouTube video · ${videoId}`);
+      setSourceType("youtube");
+      setSourceId(videoId);
+      setSourceName(data.source_name || `YouTube video · ${videoId}`);
       setMessages([
         {
           role: "assistant",
@@ -453,6 +511,79 @@ function App() {
     }
   };
 
+  const loadWebsite = async (urlValue) => {
+    const activeConvId = await ensureConversationId();
+
+    try {
+      setLoadingYoutube(true);
+      setYoutubeNotice("");
+
+      const response = await apiFetch("/web", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: urlValue,
+          conversation_id: activeConvId,
+        }),
+      });
+
+      const data = await parseResponseData(response);
+
+      if (!response.ok || data.success === false) {
+        alert(getErrorMessage(data, "Unable to load website content."));
+        return;
+      }
+
+      const loadedName = data.source_name || urlValue;
+      setConversationId(data.conversation_id ?? activeConvId);
+      setSourceLoaded(true);
+      setSourceType("web");
+      setSourceId(data.source_id || urlValue);
+      setSourceName(loadedName);
+      setMessages([
+        {
+          role: "assistant",
+          content: `**${loadedName}** is ready. Ask me anything about this webpage.`,
+        },
+      ]);
+
+      setYoutubeUrl("");
+      setShowPasteText(false);
+      setYoutubeNotice("");
+      closeMobileSidebar();
+      await loadConversations();
+    } catch (error) {
+      console.error("Website error:", error);
+      alert("Cannot connect to AskIt backend. Make sure FastAPI is running.");
+    } finally {
+      setLoadingYoutube(false);
+    }
+  };
+
+  const handleUrlSubmit = async () => {
+    const urlValue = youtubeUrl.trim();
+    if (!urlValue) {
+      alert(
+        urlMode === "youtube"
+          ? "Please paste a YouTube URL."
+          : "Please paste a website URL."
+      );
+      return;
+    }
+
+    if (extractYoutubeId(urlValue)) {
+      await loadYoutube(urlValue);
+      return;
+    }
+
+    if (urlMode === "youtube") {
+      alert("Please enter a valid YouTube URL, or switch to Website Link.");
+      return;
+    }
+
+    await loadWebsite(urlValue);
+  };
+
   const openFilePicker = () => fileInputRef.current?.click();
 
   const openPastePanel = () => {
@@ -472,7 +603,7 @@ function App() {
     try {
       setLoadingText(true);
 
-      const response = await fetch(`${API_URL}/text`, {
+      const response = await apiFetch("/text", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -492,6 +623,8 @@ function App() {
       const loadedName = data.source_name || pastedTitle.trim() || "Pasted transcript";
       setConversationId(data.conversation_id ?? activeConvId);
       setSourceLoaded(true);
+      setSourceType("text");
+      setSourceId("");
       setSourceName(loadedName);
       setMessages([
         {
@@ -518,15 +651,16 @@ function App() {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    const isPdf =
-      file.type === "application/pdf" ||
-      file.name.toLowerCase().endsWith(".pdf");
-    const isTxt =
-      file.type === "text/plain" ||
-      file.name.toLowerCase().endsWith(".txt");
+    const lowerName = file.name.toLowerCase();
+    const isPdf = file.type === "application/pdf" || lowerName.endsWith(".pdf");
+    const isTxt = file.type === "text/plain" || lowerName.endsWith(".txt");
+    const isDocx = lowerName.endsWith(".docx");
+    const isAudio =
+      file.type.startsWith("audio/") ||
+      AUDIO_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
 
-    if (!isPdf && !isTxt) {
-      alert("Only PDF and TXT files are supported.");
+    if (!isPdf && !isTxt && !isDocx && !isAudio) {
+      alert("Supported formats: PDF, TXT, DOCX, MP3, WAV, M4A, OGG, WEBM.");
       event.target.value = "";
       return;
     }
@@ -543,7 +677,7 @@ function App() {
         formData.append("conversation_id", activeConvId);
       }
 
-      const response = await fetch(`${API_URL}/document`, {
+      const response = await apiFetch("/document", {
         method: "POST",
         body: formData,
       });
@@ -551,17 +685,19 @@ function App() {
       const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(getErrorMessage(data, "Unable to process this document."));
+        alert(getErrorMessage(data, "Unable to process this file."));
         return;
       }
 
       setConversationId(data.conversation_id ?? activeConvId);
       setSourceLoaded(true);
+      setSourceType(data.source_type || (isAudio ? "audio" : "pdf"));
+      setSourceId("");
       setSourceName(file.name);
       setMessages([
         {
           role: "assistant",
-          content: `**${file.name}** is ready. You can now ask questions about this document.`,
+          content: `**${file.name}** is ready. You can now ask questions about this ${isAudio ? "audio recording" : "document"}.`,
         },
       ]);
 
@@ -576,13 +712,15 @@ function App() {
     }
   };
 
-  const askQuestion = async () => {
-    const userQuestion = question.trim();
+  const askQuestion = async (overrideQuestion) => {
+    const userQuestion = (
+      typeof overrideQuestion === "string" ? overrideQuestion : question
+    ).trim();
 
     if (!userQuestion || loadingChat) return;
 
     if (!sourceLoaded) {
-      alert("Please load a YouTube video or document first.");
+      alert("Please load a YouTube video, website, or document first.");
       return;
     }
 
@@ -596,16 +734,18 @@ function App() {
       ...previous,
       { role: "user", content: userQuestion },
     ]);
-    setQuestion("");
-
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
+    if (typeof overrideQuestion !== "string") {
+      setQuestion("");
+      if (textareaRef.current) {
+        textareaRef.current.style.height = "auto";
+      }
     }
 
+    let addedStreamPlaceholder = false;
     try {
       setLoadingChat(true);
 
-      const response = await fetch(`${API_URL}/chat`, {
+      const response = await apiFetch("/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -614,9 +754,8 @@ function App() {
         }),
       });
 
-      const data = await parseResponseData(response);
-
-      if (!response.ok || data.success === false) {
+      if (!response.ok || !response.body) {
+        const data = await parseResponseData(response);
         setMessages((previous) => [
           ...previous,
           {
@@ -628,29 +767,225 @@ function App() {
         return;
       }
 
-      setMessages((previous) => [
-        ...previous,
-        {
-          role: "assistant",
-          content: data.answer || "I couldn't generate an answer.",
-        },
-      ]);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamedText = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+
+          let event;
+          try {
+            event = JSON.parse(trimmed);
+          } catch {
+            continue;
+          }
+
+          if (event.type === "token" && event.content) {
+            streamedText += event.content;
+            if (!addedStreamPlaceholder) {
+              addedStreamPlaceholder = true;
+              setMessages((previous) => [
+                ...previous,
+                { role: "assistant", content: streamedText },
+              ]);
+            } else {
+              setMessages((previous) => {
+                const updated = [...previous];
+                updated[updated.length - 1] = {
+                  ...updated[updated.length - 1],
+                  content: streamedText,
+                };
+                return updated;
+              });
+            }
+          } else if (event.type === "done") {
+            const finalAnswer = event.answer || streamedText || "I couldn't generate an answer.";
+            if (!addedStreamPlaceholder) {
+              addedStreamPlaceholder = true;
+              setMessages((previous) => [
+                ...previous,
+                { role: "assistant", content: finalAnswer },
+              ]);
+            } else {
+              setMessages((previous) => {
+                const updated = [...previous];
+                updated[updated.length - 1] = {
+                  ...updated[updated.length - 1],
+                  content: finalAnswer,
+                };
+                return updated;
+              });
+            }
+          } else if (event.type === "error") {
+            setMessages((previous) => {
+              const errorMsg = {
+                role: "assistant",
+                content: event.error || "I couldn't process that request.",
+                error: true,
+              };
+              if (addedStreamPlaceholder) {
+                const updated = [...previous];
+                updated[updated.length - 1] = errorMsg;
+                return updated;
+              }
+              return [...previous, errorMsg];
+            });
+            return;
+          }
+        }
+      }
 
       await loadConversations();
     } catch (error) {
       console.error("Chat error:", error);
 
-      setMessages((previous) => [
-        ...previous,
-        {
+      setMessages((previous) => {
+        const errorMsg = {
           role: "assistant",
           content: "I couldn't connect to the server. Please try again.",
           error: true,
-        },
-      ]);
+        };
+        if (addedStreamPlaceholder) {
+          const updated = [...previous];
+          updated[updated.length - 1] = errorMsg;
+          return updated;
+        }
+        return [...previous, errorMsg];
+      });
     } finally {
       setLoadingChat(false);
     }
+  };
+
+  const toggleMic = async () => {
+    if (isRecording) {
+      recognitionRef.current?.stop();
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== "inactive"
+      ) {
+        mediaRecorderRef.current.stop();
+      }
+      setIsRecording(false);
+      return;
+    }
+
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (SpeechRecognition) {
+      const recognition = new SpeechRecognition();
+      recognition.lang = "en-IN";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setQuestion((prev) => (prev ? `${prev} ${transcript}` : transcript));
+          requestAnimationFrame(() => {
+            textareaRef.current?.focus();
+            resizeTextarea();
+          });
+        }
+      };
+
+      recognition.onerror = () => {
+        setIsRecording(false);
+      };
+
+      recognition.onend = () => {
+        setIsRecording(false);
+      };
+
+      recognitionRef.current = recognition;
+      setIsRecording(true);
+      recognition.start();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      alert("Voice input is not supported in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks, { type: "audio/webm" });
+        if (!blob.size) return;
+
+        try {
+          setTranscribingMic(true);
+          const formData = new FormData();
+          formData.append("file", blob, "voice.webm");
+          const response = await apiFetch("/transcribe", {
+            method: "POST",
+            body: formData,
+          });
+          const data = await parseResponseData(response);
+          if (response.ok && data.success && data.text) {
+            setQuestion((prev) => (prev ? `${prev} ${data.text}` : data.text));
+            requestAnimationFrame(() => {
+              textareaRef.current?.focus();
+              resizeTextarea();
+            });
+          } else {
+            alert(getErrorMessage(data, "Could not transcribe voice recording."));
+          }
+        } catch {
+          alert("Could not connect to server for voice transcription.");
+        } finally {
+          setTranscribingMic(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      recorder.start();
+    } catch {
+      alert("Microphone permission was denied.");
+      setIsRecording(false);
+    }
+  };
+
+  const exportChatMarkdown = () => {
+    if (!messages.length) return;
+    const header = `# ${sourceName || "AskIt Conversation"}\n\n`;
+    const body = messages
+      .map(
+        (msg) =>
+          `### ${msg.role === "user" ? "You" : "AskIt"}\n\n${msg.content || ""}\n`
+      )
+      .join("\n---\n\n");
+    const blob = new Blob([header + body], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(sourceName || "askit-chat").replace(/[^a-z0-9-_]+/gi, "_")}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handleKeyDown = (event) => {
@@ -882,6 +1217,17 @@ function App() {
               </div>
             )}
 
+            {messages.length > 0 && (
+              <button
+                className="topbar-export"
+                onClick={exportChatMarkdown}
+                title="Export chat as Markdown"
+              >
+                <span>↓</span>
+                <span>Export</span>
+              </button>
+            )}
+
             <button
               className="topbar-new-chat"
               onClick={newChat}
@@ -914,17 +1260,33 @@ function App() {
                   <span className="source-card-symbol">↗</span>
                 </div>
 
-                <div className="source-options">
+                <div className="source-options source-options-grid">
                   <button
-                    className="source-option"
-                    onClick={() =>
-                      document.getElementById("youtube-input")?.focus()
-                    }
+                    className={`source-option ${urlMode === "youtube" ? "source-option-active" : ""}`}
+                    onClick={() => {
+                      setUrlMode("youtube");
+                      requestAnimationFrame(() => urlInputRef.current?.focus());
+                    }}
                   >
                     <span className="source-option-icon youtube-icon">▶</span>
                     <span className="source-option-content">
                       <strong>YouTube video</strong>
                       <span>Ask questions about a video</span>
+                    </span>
+                    <span className="option-arrow">↗</span>
+                  </button>
+
+                  <button
+                    className={`source-option ${urlMode === "web" ? "source-option-active" : ""}`}
+                    onClick={() => {
+                      setUrlMode("web");
+                      requestAnimationFrame(() => urlInputRef.current?.focus());
+                    }}
+                  >
+                    <span className="source-option-icon web-icon">🌐</span>
+                    <span className="source-option-content">
+                      <strong>Website / Article</strong>
+                      <span>Read any webpage or docs</span>
                     </span>
                     <span className="option-arrow">↗</span>
                   </button>
@@ -936,8 +1298,8 @@ function App() {
                   >
                     <span className="source-option-icon document-icon">▤</span>
                     <span className="source-option-content">
-                      <strong>PDF or TXT</strong>
-                      <span>Explore your own documents</span>
+                      <strong>Docs or Audio</strong>
+                      <span>PDF, TXT, DOCX, MP3, WAV</span>
                     </span>
                     <span className="option-arrow">↗</span>
                   </button>
@@ -956,22 +1318,45 @@ function App() {
                   </button>
                 </div>
 
-                <div className="source-input-label">YOUTUBE LINK</div>
+                <div className="url-mode-tabs">
+                  <button
+                    type="button"
+                    className={urlMode === "youtube" ? "active" : ""}
+                    onClick={() => setUrlMode("youtube")}
+                  >
+                    YouTube Link
+                  </button>
+                  <button
+                    type="button"
+                    className={urlMode === "web" ? "active" : ""}
+                    onClick={() => setUrlMode("web")}
+                  >
+                    Website Link
+                  </button>
+                </div>
+
                 <form
                   className="source-input"
                   onSubmit={(event) => {
                     event.preventDefault();
-                    loadYoutube();
+                    handleUrlSubmit();
                   }}
                 >
                   <span className="url-icon">↗</span>
                   <input
+                    ref={urlInputRef}
                     id="youtube-input"
                     type="url"
-                    placeholder="Paste a YouTube URL..."
+                    placeholder={
+                      urlMode === "youtube"
+                        ? "Paste a YouTube URL..."
+                        : "Paste any article or documentation URL (https://...)..."
+                    }
                     value={youtubeUrl}
                     onChange={(event) => setYoutubeUrl(event.target.value)}
-                    aria-label="YouTube URL"
+                    aria-label={
+                      urlMode === "youtube" ? "YouTube URL" : "Website URL"
+                    }
                   />
                   <button
                     type="submit"
@@ -998,7 +1383,9 @@ function App() {
                   disabled={loadingPdf}
                 >
                   <span>{loadingPdf ? "◌" : "↑"}</span>
-                  {loadingPdf ? "Processing document..." : "Choose a PDF or TXT file"}
+                  {loadingPdf
+                    ? "Processing file..."
+                    : "Choose a PDF, TXT, DOCX, or Audio file"}
                 </button>
 
                 {showPasteText && (
@@ -1103,8 +1490,23 @@ function App() {
                         }`}
                       >
                         {message.role === "assistant" && !message.error ? (
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {message.content || ""}
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                              a: (props) => (
+                                <a
+                                  {...props}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                />
+                              ),
+                            }}
+                          >
+                            {linkifyYoutubeTimestamps(
+                              message.content || "",
+                              sourceType,
+                              sourceId
+                            )}
                           </ReactMarkdown>
                         ) : (
                           message.content
@@ -1126,7 +1528,8 @@ function App() {
                 </article>
               ))}
 
-              {loadingChat && (
+              {loadingChat &&
+                messages[messages.length - 1]?.role !== "assistant" && (
                 <div className="message assistant">
                   <div className="message-inner">
                     <div className="message-avatar assistant">A</div>
@@ -1148,6 +1551,51 @@ function App() {
         </section>
 
         <footer className="composer-wrapper">
+          {sourceLoaded && (
+            <div className="study-toolbar" role="group" aria-label="Study tools">
+              <button
+                type="button"
+                disabled={loadingChat}
+                onClick={() =>
+                  askQuestion("Give a clear, structured summary of this content.")
+                }
+              >
+                <span>✳</span> Summary
+              </button>
+              <button
+                type="button"
+                disabled={loadingChat}
+                onClick={() =>
+                  askQuestion("List the most important key points in bullets.")
+                }
+              >
+                <span>≡</span> Key points
+              </button>
+              <button
+                type="button"
+                disabled={loadingChat}
+                onClick={() =>
+                  askQuestion(
+                    "Create a 5-question multiple choice quiz based on this content, with the answer key at the end."
+                  )
+                }
+              >
+                <span>?</span> Quiz (5 MCQs)
+              </button>
+              <button
+                type="button"
+                disabled={loadingChat}
+                onClick={() =>
+                  askQuestion(
+                    "Create 5 concise Q&A flashcards for studying this content."
+                  )
+                }
+              >
+                <span>▤</span> Flashcards
+              </button>
+            </div>
+          )}
+
           <div className={`composer ${!sourceLoaded ? "composer-disabled" : ""}`}>
             <textarea
               ref={textareaRef}
@@ -1168,8 +1616,25 @@ function App() {
             />
 
             <button
+              type="button"
+              className={`mic-button ${isRecording ? "recording" : ""}`}
+              onClick={toggleMic}
+              disabled={!sourceLoaded || loadingChat || transcribingMic}
+              aria-label={isRecording ? "Stop voice input" : "Voice input"}
+              title={
+                transcribingMic
+                  ? "Transcribing voice..."
+                  : isRecording
+                    ? "Stop recording"
+                    : "Speak your question"
+              }
+            >
+              {transcribingMic ? "◌" : isRecording ? "■" : "🎤"}
+            </button>
+
+            <button
               className="send-button"
-              onClick={askQuestion}
+              onClick={() => askQuestion()}
               disabled={!sourceLoaded || loadingChat || !question.trim()}
               aria-label="Send message"
               title="Send message"
@@ -1194,7 +1659,7 @@ function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf,.txt,application/pdf,text/plain"
+        accept=".pdf,.txt,.docx,.mp3,.wav,.m4a,.ogg,.webm,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,audio/*"
         onChange={handleFileChange}
         hidden
       />

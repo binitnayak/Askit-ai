@@ -19,7 +19,7 @@ RETRIEVER_K = 4
 MAX_HISTORY_MESSAGES = 6
 MAX_CONTEXT_CHARS = 24000
 MAX_HISTORY_CHARS = 8000
-MAX_TOKENS = 700
+MAX_TOKENS = 1200
 
 
 def response_language_instruction(query: str) -> str:
@@ -293,7 +293,7 @@ CONVERSATIONAL RESPONSE RULES:
 - Use simple words and natural conversational phrasing.
 - Use bullet points only when useful.
 - Use Markdown normally; never manually escape Markdown symbols.
-- Do not output literal sequences such as \*\* or \_\_ to represent formatting.
+- Do not output literal sequences such as \\*\\* or \\_\\_ to represent formatting.
 - Use only information supported by the retrieved document.
 
 
@@ -328,10 +328,11 @@ to understand follow-ups, and follow the requested language.
         # ------------------------------------------
 
         for model in GROQ_MODELS:
+            yielded_any = False
             try:
                 print(f"Generating answer with {model}", flush=True)
 
-                response = client.chat.completions.create(
+                stream_response = client.chat.completions.create(
                     model=model,
                     messages=[
                         {
@@ -345,22 +346,22 @@ to understand follow-ups, and follow the requested language.
                     ],
                     temperature=0.1,
                     max_tokens=MAX_TOKENS,
-                    stream=False,
+                    stream=True,
                 )
 
-                if not response.choices:
+                for chunk in stream_response:
+                    if not chunk.choices:
+                        continue
+                    delta = getattr(chunk.choices[0].delta, "content", None)
+                    if delta:
+                        yielded_any = True
+                        yield delta
+
+                if not yielded_any:
                     print(f"{model}: empty response", flush=True)
                     continue
 
-                answer = response.choices[0].message.content
-
-                if not answer or not answer.strip():
-                    print(f"{model}: empty answer content", flush=True)
-                    continue
-
                 print(f"Answer generated successfully using {model}", flush=True)
-
-                yield answer.strip()
                 return
 
             except Exception as exc:
@@ -370,6 +371,9 @@ to understand follow-ups, and follow the requested language.
                     f"{model} error: {type(exc).__name__}: {exc}",
                     flush=True,
                 )
+
+                if yielded_any:
+                    return
 
                 if (
                     "404" in error_text
