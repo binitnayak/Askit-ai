@@ -338,17 +338,26 @@ function App() {
     try {
       const url = new URL(value.trim());
       const hostname = url.hostname.replace(/^www\./, "");
+      const pathParts = url.pathname.split("/").filter(Boolean);
 
       if (
         hostname === "youtube.com" ||
         hostname === "m.youtube.com" ||
         hostname === "music.youtube.com"
       ) {
-        return url.searchParams.get("v");
+        if (url.searchParams.get("v")) {
+          return url.searchParams.get("v");
+        }
+        if (
+          pathParts.length >= 2 &&
+          ["shorts", "live", "embed"].includes(pathParts[0])
+        ) {
+          return pathParts[1];
+        }
       }
 
       if (hostname === "youtu.be") {
-        return url.pathname.split("/").filter(Boolean)[0] || null;
+        return pathParts[0] || null;
       }
 
       return null;

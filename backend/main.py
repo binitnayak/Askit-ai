@@ -16,6 +16,10 @@ from youtube_transcript_api._errors import (
     TranscriptsDisabled,
     VideoUnavailable,
 )
+from youtube_transcript_api.proxies import (
+    GenericProxyConfig,
+    WebshareProxyConfig,
+)
 
 from pypdf import PdfReader
 
@@ -530,6 +534,48 @@ def delete_conversation(conversation_id: int):
 # YOUTUBE
 # =========================================================
 
+def create_youtube_api() -> tuple[YouTubeTranscriptApi, bool]:
+    """Build YouTubeTranscriptApi with optional Webshare or generic proxy."""
+
+    proxy_username = (
+        os.getenv("YOUTUBE_PROXY_USERNAME")
+        or os.getenv("WEBSHARE_PROXY_USERNAME")
+    )
+    proxy_password = (
+        os.getenv("YOUTUBE_PROXY_PASSWORD")
+        or os.getenv("WEBSHARE_PROXY_PASSWORD")
+    )
+
+    if proxy_username and proxy_password:
+        print("YouTube proxy enabled (Webshare).", flush=True)
+        return (
+            YouTubeTranscriptApi(
+                proxy_config=WebshareProxyConfig(
+                    proxy_username=proxy_username.strip(),
+                    proxy_password=proxy_password.strip(),
+                )
+            ),
+            True,
+        )
+
+    proxy_url = os.getenv("YOUTUBE_PROXY_URL")
+    if proxy_url:
+        proxy_url = proxy_url.strip()
+        print("YouTube proxy enabled (Generic).", flush=True)
+        return (
+            YouTubeTranscriptApi(
+                proxy_config=GenericProxyConfig(
+                    http_url=proxy_url,
+                    https_url=proxy_url,
+                )
+            ),
+            True,
+        )
+
+    print("YouTube proxy not configured.", flush=True)
+    return YouTubeTranscriptApi(), False
+
+
 @app.post("/youtube")
 def get_youtube_transcript(
     request: YouTubeRequest
@@ -553,7 +599,7 @@ def get_youtube_transcript(
                 title="YouTube Chat"
             )
 
-        api = YouTubeTranscriptApi()
+        api, proxy_enabled = create_youtube_api()
 
         try:
 
@@ -595,9 +641,13 @@ def get_youtube_transcript(
             return {
                 "success": False,
                 "error": (
-                    "YouTube is blocking requests from your IP. "
-                    "The transcript library is installed correctly."
-                )
+                    "YouTube blocked this request from Render's IP. "
+                    + (
+                        "Check your Webshare/proxy credentials on Render."
+                        if proxy_enabled
+                        else "Set YOUTUBE_PROXY_USERNAME and YOUTUBE_PROXY_PASSWORD (or YOUTUBE_PROXY_URL) in Render Environment Variables."
+                    )
+                ),
             }
 
         except RequestBlocked:
@@ -605,8 +655,13 @@ def get_youtube_transcript(
             return {
                 "success": False,
                 "error": (
-                    "YouTube blocked the transcript request."
-                )
+                    "YouTube blocked the transcript request. "
+                    + (
+                        "Check your proxy configuration on Render."
+                        if proxy_enabled
+                        else "Set YOUTUBE_PROXY_USERNAME and YOUTUBE_PROXY_PASSWORD (or YOUTUBE_PROXY_URL) in Render Environment Variables."
+                    )
+                ),
             }
 
         except TranscriptsDisabled:
