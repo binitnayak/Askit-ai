@@ -37,8 +37,14 @@ function App() {
 
   const [loadingYoutube, setLoadingYoutube] = useState(false);
   const [loadingPdf, setLoadingPdf] = useState(false);
+  const [loadingText, setLoadingText] = useState(false);
   const [loadingChat, setLoadingChat] = useState(false);
   const [loadingConversations, setLoadingConversations] = useState(false);
+
+  const [showPasteText, setShowPasteText] = useState(false);
+  const [pastedTitle, setPastedTitle] = useState("");
+  const [pastedText, setPastedText] = useState("");
+  const [youtubeNotice, setYoutubeNotice] = useState("");
 
   const [copiedIndex, setCopiedIndex] = useState(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -47,6 +53,7 @@ function App() {
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
+  const pasteTextareaRef = useRef(null);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -176,6 +183,10 @@ function App() {
     setSourceLoaded(false);
     setSourceName("");
     setYoutubeUrl("");
+    setShowPasteText(false);
+    setPastedTitle("");
+    setPastedText("");
+    setYoutubeNotice("");
     setCopiedIndex(null);
 
     if (textareaRef.current) {
@@ -207,6 +218,10 @@ function App() {
       setSourceLoaded(false);
       setSourceName("");
       setYoutubeUrl("");
+      setShowPasteText(false);
+      setPastedTitle("");
+      setPastedText("");
+      setYoutubeNotice("");
       setCopiedIndex(null);
       closeMobileSidebar();
 
@@ -254,6 +269,8 @@ function App() {
       );
 
       setYoutubeUrl("");
+      setShowPasteText(false);
+      setYoutubeNotice("");
       closeMobileSidebar();
 
       if (textareaRef.current) {
@@ -385,6 +402,7 @@ function App() {
 
     try {
       setLoadingYoutube(true);
+      setYoutubeNotice("");
 
       const response = await fetch(`${API_URL}/youtube`, {
         method: "POST",
@@ -398,7 +416,16 @@ function App() {
       const data = await parseResponseData(response);
 
       if (!response.ok || data.success === false) {
-        alert(getErrorMessage(data, "Unable to load YouTube video."));
+        const errorMsg = getErrorMessage(data, "Unable to load YouTube video.");
+        if (errorMsg.toLowerCase().includes("blocked")) {
+          setYoutubeNotice(
+            "YouTube blocked this cloud server request. You can paste the video's transcript below instead."
+          );
+          setShowPasteText(true);
+          requestAnimationFrame(() => pasteTextareaRef.current?.focus());
+          return;
+        }
+        alert(errorMsg);
         return;
       }
 
@@ -414,6 +441,8 @@ function App() {
       ]);
 
       setYoutubeUrl("");
+      setShowPasteText(false);
+      setYoutubeNotice("");
       closeMobileSidebar();
       await loadConversations();
     } catch (error) {
@@ -425,6 +454,65 @@ function App() {
   };
 
   const openFilePicker = () => fileInputRef.current?.click();
+
+  const openPastePanel = () => {
+    setShowPasteText(true);
+    requestAnimationFrame(() => pasteTextareaRef.current?.focus());
+  };
+
+  const loadPastedText = async () => {
+    const trimmedText = pastedText.trim();
+    if (!trimmedText) {
+      alert("Please paste a transcript or text first.");
+      return;
+    }
+
+    const activeConvId = await ensureConversationId();
+
+    try {
+      setLoadingText(true);
+
+      const response = await fetch(`${API_URL}/text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: trimmedText,
+          title: pastedTitle.trim() || null,
+          conversation_id: activeConvId,
+        }),
+      });
+
+      const data = await parseResponseData(response);
+
+      if (!response.ok || data.success === false) {
+        alert(getErrorMessage(data, "Unable to process this text."));
+        return;
+      }
+
+      const loadedName = data.source_name || pastedTitle.trim() || "Pasted transcript";
+      setConversationId(data.conversation_id ?? activeConvId);
+      setSourceLoaded(true);
+      setSourceName(loadedName);
+      setMessages([
+        {
+          role: "assistant",
+          content: `**${loadedName}** is ready. You can now ask questions about this content.`,
+        },
+      ]);
+
+      setPastedText("");
+      setPastedTitle("");
+      setShowPasteText(false);
+      setYoutubeNotice("");
+      closeMobileSidebar();
+      await loadConversations();
+    } catch (error) {
+      console.error("Pasted text error:", error);
+      alert("Cannot connect to AskIt backend. Make sure FastAPI is running.");
+    } finally {
+      setLoadingText(false);
+    }
+  };
 
   const handleFileChange = async (event) => {
     const file = event.target.files?.[0];
@@ -853,6 +941,19 @@ function App() {
                     </span>
                     <span className="option-arrow">↗</span>
                   </button>
+
+                  <button
+                    className="source-option"
+                    onClick={openPastePanel}
+                    disabled={loadingText}
+                  >
+                    <span className="source-option-icon paste-icon">✎</span>
+                    <span className="source-option-content">
+                      <strong>Paste transcript</strong>
+                      <span>Video transcript or notes</span>
+                    </span>
+                    <span className="option-arrow">↗</span>
+                  </button>
                 </div>
 
                 <div className="source-input-label">YOUTUBE LINK</div>
@@ -880,6 +981,17 @@ function App() {
                   </button>
                 </form>
 
+                {youtubeNotice && (
+                  <div className="source-notice" role="status">
+                    <span>{youtubeNotice}</span>
+                    {!showPasteText && (
+                      <button type="button" onClick={openPastePanel}>
+                        Paste transcript instead
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
                   className="upload-button"
                   onClick={openFilePicker}
@@ -888,6 +1000,57 @@ function App() {
                   <span>{loadingPdf ? "◌" : "↑"}</span>
                   {loadingPdf ? "Processing document..." : "Choose a PDF or TXT file"}
                 </button>
+
+                {showPasteText && (
+                  <form
+                    className="paste-panel"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      loadPastedText();
+                    }}
+                  >
+                    <div className="source-input-label">
+                      PASTE TRANSCRIPT OR TEXT
+                    </div>
+                    <input
+                      type="text"
+                      className="paste-title-input"
+                      placeholder="Optional title (e.g. Video name or Notes)"
+                      value={pastedTitle}
+                      onChange={(event) => setPastedTitle(event.target.value)}
+                      aria-label="Transcript or text title"
+                    />
+                    <textarea
+                      ref={pasteTextareaRef}
+                      rows={5}
+                      className="paste-textarea"
+                      placeholder="On YouTube, click '...more' -> 'Show transcript', copy & paste it here (or paste any text)..."
+                      value={pastedText}
+                      onChange={(event) => setPastedText(event.target.value)}
+                      aria-label="Pasted transcript or text"
+                    />
+                    <div className="paste-actions">
+                      <button
+                        type="button"
+                        className="paste-cancel"
+                        onClick={() => {
+                          setShowPasteText(false);
+                          setYoutubeNotice("");
+                        }}
+                        disabled={loadingText}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="paste-submit"
+                        disabled={loadingText || !pastedText.trim()}
+                      >
+                        {loadingText ? "Processing..." : "Use this text"}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
 
               <div className="suggestion-heading">OR TRY ASKING</div>

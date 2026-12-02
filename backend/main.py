@@ -131,6 +131,12 @@ class YouTubeRequest(BaseModel):
     conversation_id: int | None = None
 
 
+class TextRequest(BaseModel):
+    text: str
+    title: str | None = None
+    conversation_id: int | None = None
+
+
 class ChatRequest(BaseModel):
     question: str
     conversation_id: int
@@ -923,6 +929,59 @@ async def upload_document(
             str(e)
         )
 
+        return {
+            "success": False,
+            "error": str(e)
+        }
+
+
+# =========================================================
+# PASTED TRANSCRIPT / TEXT
+# =========================================================
+
+@app.post("/text")
+def upload_pasted_text(request: TextRequest):
+    global active_conversation_id
+
+    try:
+        text = (request.text or "").strip()
+
+        if not text:
+            return {
+                "success": False,
+                "error": "Please paste some text or a transcript."
+            }
+
+        source_name = (request.title or "").strip() or "Pasted transcript"
+        conversation_id = request.conversation_id
+
+        if conversation_id is None or get_conversation(conversation_id) is None:
+            conversation_id = create_conversation(title=source_name[:60])
+
+        chunks_count = create_vector_store(text)
+
+        update_conversation_source(
+            conversation_id=conversation_id,
+            source_type="text",
+            source_name=source_name,
+            source_id=None,
+            source_text=text,
+        )
+
+        update_title(conversation_id, source_name[:60])
+        active_conversation_id = conversation_id
+
+        return {
+            "success": True,
+            "conversation_id": conversation_id,
+            "source_name": source_name,
+            "source_type": "text",
+            "chunks": chunks_count,
+            "message": "Text loaded and indexed successfully.",
+        }
+
+    except Exception as e:
+        print("Text Error:", str(e))
         return {
             "success": False,
             "error": str(e)
