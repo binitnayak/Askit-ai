@@ -3,6 +3,7 @@ import os
 import sqlite3
 from datetime import datetime
 
+import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
@@ -582,6 +583,96 @@ def create_youtube_api() -> tuple[YouTubeTranscriptApi, bool]:
     return YouTubeTranscriptApi(), False
 
 
+GEMINI_VIDEO_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+)
+
+
+def fetch_youtube_transcript_via_gemini(video_id: str) -> str | None:
+    """Use Gemini's native YouTube URL understanding when direct transcript scraping is blocked."""
+
+    api_key = (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+        or ""
+    ).strip()
+    if not api_key:
+        return None
+
+    youtube_url = f"https://www.youtube.com/watch?v={video_id}"
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "file_data": {
+                            "mime_type": "video/mp4",
+                            "file_uri": youtube_url,
+                        }
+                    },
+                    {
+                        "text": (
+                            "Provide an accurate, detailed transcript and key spoken/visual "
+                            "content breakdown of this YouTube video in its original spoken language "
+                            "(use Roman script if Hinglish, or English if English), with timestamps. "
+                            "Include only what is actually spoken or shown in the video."
+                        )
+                    },
+                ]
+            }
+        ]
+    }
+
+    for model in GEMINI_VIDEO_MODELS:
+        try:
+            print(f"Fetching YouTube content via Gemini ({model})...", flush=True)
+            response = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=90,
+            )
+
+            if response.status_code in (404, 429, 500, 503):
+                print(
+                    f"Gemini YouTube fallback ({model}) HTTP {response.status_code}: {response.text[:250]}",
+                    flush=True,
+                )
+                continue
+
+            if response.status_code != 200:
+                print(
+                    f"Gemini YouTube fallback ({model}) failed HTTP {response.status_code}: {response.text[:250]}",
+                    flush=True,
+                )
+                return None
+
+            data = response.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                continue
+
+            parts = candidates[0].get("content", {}).get("parts") or []
+            text_parts = [
+                part.get("text", "").strip()
+                for part in parts
+                if isinstance(part, dict) and part.get("text")
+            ]
+            combined = "\n".join(part for part in text_parts if part)
+            if combined.strip():
+                print(f"YouTube content fetched via Gemini ({model}).", flush=True)
+                return combined.strip()
+
+        except Exception as exc:
+            print(f"Gemini YouTube fallback ({model}) error: {exc}", flush=True)
+
+    return None
+
+
 @app.post("/youtube")
 def get_youtube_transcript(
     request: YouTubeRequest
@@ -590,7 +681,8 @@ def get_youtube_transcript(
 
     try:
 
-        if not request.video_id.strip():
+        video_id = request.video_id.strip()
+        if not video_id:
             return {
                 "success": False,
                 "error": "YouTube video ID is empty."
@@ -606,131 +698,82 @@ def get_youtube_transcript(
             )
 
         api, proxy_enabled = create_youtube_api()
+        text = ""
+        fallback_reason = None
 
         try:
 
-            transcript_list = api.list(
-                request.video_id
-            )
+            transcript_list = api.list(video_id)
 
             try:
-
-                transcript = transcript_list.find_transcript(
-                    ["hi", "en"]
-                )
-
+                transcript = transcript_list.find_transcript(["hi", "en"])
                 fetched = transcript.fetch()
-
             except Exception:
-
                 fetched = None
-
                 for transcript in transcript_list:
-
                     try:
-
                         fetched = transcript.fetch()
-
                         if fetched:
                             break
-
                     except Exception:
                         continue
 
                 if not fetched:
-                    raise Exception(
-                        "No usable transcript found."
-                    )
+                    raise NoTranscriptFound(video_id, ["hi", "en"], transcript_list)
 
-        except IpBlocked:
+            transcript_parts = []
+            for item in fetched:
+                if hasattr(item, "text"):
+                    transcript_parts.append(item.text)
+                elif isinstance(item, dict):
+                    text_value = item.get("text")
+                    if text_value:
+                        transcript_parts.append(str(text_value))
+                elif isinstance(item, (tuple, list)) and len(item) > 0:
+                    transcript_parts.append(str(item[0]))
 
-            return {
-                "success": False,
-                "error": (
-                    "YouTube blocked this request from Render's IP. "
-                    + (
-                        "Check your Webshare/proxy credentials on Render."
-                        if proxy_enabled
-                        else "Set YOUTUBE_PROXY_USERNAME and YOUTUBE_PROXY_PASSWORD (or YOUTUBE_PROXY_URL) in Render Environment Variables."
-                    )
-                ),
-            }
-
-        except RequestBlocked:
-
-            return {
-                "success": False,
-                "error": (
-                    "YouTube blocked the transcript request. "
-                    + (
-                        "Check your proxy configuration on Render."
-                        if proxy_enabled
-                        else "Set YOUTUBE_PROXY_USERNAME and YOUTUBE_PROXY_PASSWORD (or YOUTUBE_PROXY_URL) in Render Environment Variables."
-                    )
-                ),
-            }
-
-        except TranscriptsDisabled:
-
-            return {
-                "success": False,
-                "error": (
-                    "This video has transcripts disabled."
-                )
-            }
-
-        except NoTranscriptFound:
-
-            return {
-                "success": False,
-                "error": (
-                    "No transcript was found for this video."
-                )
-            }
+            text = " ".join(transcript_parts).strip()
 
         except VideoUnavailable:
-
             return {
                 "success": False,
-                "error": (
-                    "This YouTube video is unavailable."
-                )
+                "error": "This YouTube video is unavailable or private."
             }
 
-        transcript_parts = []
-
-        for item in fetched:
-
-            if hasattr(item, "text"):
-
-                transcript_parts.append(
-                    item.text
+        except IpBlocked:
+            fallback_reason = (
+                "YouTube blocked this request from Render's IP. "
+                + (
+                    "Check your proxy credentials or set GEMINI_API_KEY in Render Environment Variables."
+                    if proxy_enabled
+                    else "Set GEMINI_API_KEY (or YOUTUBE_PROXY_USERNAME & YOUTUBE_PROXY_PASSWORD) in Render Environment Variables."
                 )
-
-            elif isinstance(item, dict):
-
-                text_value = item.get("text")
-
-                if text_value:
-                    transcript_parts.append(
-                        str(text_value)
-                    )
-
-            elif isinstance(item, (tuple, list)):
-
-                if len(item) > 0:
-                    transcript_parts.append(
-                        str(item[0])
-                    )
-
-        text = " ".join(
-            transcript_parts
-        )
-
-        if not text.strip():
-            raise Exception(
-                "Transcript is empty."
             )
+
+        except RequestBlocked:
+            fallback_reason = (
+                "YouTube blocked the transcript request. "
+                + (
+                    "Check your proxy configuration or set GEMINI_API_KEY in Render Environment Variables."
+                    if proxy_enabled
+                    else "Set GEMINI_API_KEY (or YOUTUBE_PROXY_USERNAME & YOUTUBE_PROXY_PASSWORD) in Render Environment Variables."
+                )
+            )
+
+        except (TranscriptsDisabled, NoTranscriptFound):
+            fallback_reason = "No captions/transcript found on YouTube for this video."
+
+        if not text:
+            gemini_text = fetch_youtube_transcript_via_gemini(video_id)
+            if gemini_text:
+                text = gemini_text
+            elif fallback_reason:
+                return {
+                    "success": False,
+                    "error": fallback_reason,
+                }
+            else:
+                raise Exception("Transcript is empty.")
 
         chunks_count = create_vector_store(
             text
@@ -739,14 +782,14 @@ def get_youtube_transcript(
         update_conversation_source(
             conversation_id=conversation_id,
             source_type="youtube",
-            source_name=f"YouTube: {request.video_id}",
-            source_id=request.video_id,
+            source_name=f"YouTube: {video_id}",
+            source_id=video_id,
             source_text=text,
         )
 
         update_title(
             conversation_id,
-            f"YouTube: {request.video_id}"
+            f"YouTube: {video_id}"
         )
 
         active_conversation_id = conversation_id
