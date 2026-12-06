@@ -1,81 +1,88 @@
 # AskIt — AI-Powered Video & Document Q&A 🚀
 
-AskIt is an AI-powered question-answering application that allows users to interact with **YouTube videos and documents using natural language**.
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://askit-frontend.vercel.app/)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![React](https://img.shields.io/badge/Frontend-React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
+[![LangChain](https://img.shields.io/badge/RAG-LangChain-1C3C3C?style=for-the-badge)](https://www.langchain.com/)
+[![Groq](https://img.shields.io/badge/LLM-Groq-F55036?style=for-the-badge)](https://groq.com/)
 
-Instead of manually going through a long video or document to find specific information, users can simply ask a question and get a context-aware answer.
+**AskIt** is a Retrieval-Augmented Generation (RAG) web application that enables users to interact with **YouTube videos and PDF documents using natural language**. Instead of manually scrubbing through lengthy videos or reading pages of documents to find specific details, users can submit a source and ask direct questions to receive grounded, context-aware answers.
+
+🔗 **Live Application:** [https://askit-frontend.vercel.app/](https://askit-frontend.vercel.app/)
+
+---
 
 ## 💡 Why I Built AskIt
 
-While learning about **LLMs, embeddings, and Retrieval-Augmented Generation (RAG)**, I wanted to move beyond tutorials and build something practical.
+While learning about **Large Language Models (LLMs), vector embeddings, and Retrieval-Augmented Generation (RAG)**, I wanted to move beyond isolated notebook tutorials and build a complete, full-stack AI product.
 
-I wanted to understand how these concepts work together in a real application:
-
-**Content → Text Processing → Chunking → Embeddings → Vector Search → Relevant Context → LLM → Answer**
-
-That led me to build AskIt.
-
-## ✨ Features
-
-* 🎥 Ask questions about YouTube videos
-* 📄 Ask questions about documents
-* 🔍 Semantic search using vector embeddings
-* 🤖 AI-generated answers using an LLM
-* 💬 Follow-up questions and conversational interaction
-* ⚡ FastAPI backend
-* 🖥️ React frontend
-* 🚀 Deployed application
-
-## 🧠 How It Works
-
-AskIt follows a Retrieval-Augmented Generation (RAG) approach.
+My objective was to understand how each component connects in a production-style pipeline:
 
 ```text
-YouTube Video / Document
-          ↓
-     Text Extraction
-          ↓
-       Chunking
-          ↓
-      Embeddings
-          ↓
-    FAISS Vector Store
-          ↓
-   Similarity Retrieval
-          ↓
-   Relevant Context
-          ↓
-       Groq LLM
-          ↓
-     Final Answer
+Content → Text Extraction → Chunking → Embeddings → FAISS Vector Search → Relevant Context → Groq LLM → Grounded Answer
 ```
 
-When a user asks a question, AskIt retrieves the most relevant pieces of information from the processed content and provides them to the LLM to generate a contextual response.
+---
+
+## ✨ Key Features
+
+- 🎥 **YouTube Video Q&A:** Automatically fetches video transcripts and lets users query spoken content conversationally.
+- 📄 **Document Q&A:** Extracts and indexes text from uploaded PDF documents for instant semantic search.
+- 🔍 **Semantic Vector Search:** Uses Hugging Face embeddings paired with a FAISS vector store to retrieve the most relevant context chunks.
+- ⚡ **Fast LLM Inference:** Powered by Groq LLMs for low-latency, context-grounded responses.
+- 💬 **Follow-Up Conversations:** Supports natural follow-up questions to dive deeper into specific topics or examples.
+- 🌐 **Full-Stack Deployment:** Decoupled FastAPI backend and React frontend hosted on Vercel.
+
+---
+
+## 🧠 Architecture & How It Works
+
+AskIt implements an end-to-end Retrieval-Augmented Generation (RAG) workflow:
+
+```text
+  YouTube Video URL / PDF Document
+                 │
+                 ▼
+  Text Extraction (YouTube Transcript API / PyPDF)
+                 │
+                 ▼
+         Recursive Chunking
+                 │
+                 ▼
+     Hugging Face Embeddings
+                 │
+                 ▼
+        FAISS Vector Store ◄──── User Question (Embedded)
+                 │
+                 ▼
+      Similarity Retrieval (Top-K)
+                 │
+                 ▼
+     Prompt + Retrieved Context
+                 │
+                 ▼
+             Groq LLM
+                 │
+                 ▼
+       Final Grounded Answer
+```
+
+1. **Ingestion:** Extracts raw text from YouTube video transcripts or uploaded PDF files.
+2. **Indexing:** Splits the text into overlapping chunks, converts them into dense vector embeddings via Hugging Face, and stores them inside a FAISS index.
+3. **Retrieval & Generation:** Embeds the user's question, retrieves the closest semantic chunks from FAISS, and passes that context to the Groq LLM so answers remain grounded in the source material.
+
+---
 
 ## 🛠️ Tech Stack
 
-### Frontend
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React, JavaScript, Vercel |
+| **Backend** | Python, FastAPI, Uvicorn |
+| **AI / RAG Pipeline** | LangChain, Hugging Face Embeddings, FAISS, Groq |
+| **Data Processing** | `youtube-transcript-api`, `pypdf` |
 
-* React
-* JavaScript
-* Vercel
-
-### Backend
-
-* Python
-* FastAPI
-* Uvicorn
-
-### AI / RAG
-
-* LangChain
-* Hugging Face Embeddings
-* FAISS
-* Groq
-
-### Data Processing
-
-* YouTube Transcript API
-* PyPDF
+---
 
 ## 📂 Project Structure
 
@@ -83,121 +90,131 @@ When a user asks a question, AskIt retrieves the most relevant pieces of informa
 Askit-ai/
 │
 ├── backend/
-│   └── main.py
+│   └── main.py          # FastAPI application, endpoints, and request models
 │
 ├── core/
-│   └── rag_engine.py
+│   └── rag_engine.py    # Chunking, embedding generation, FAISS indexing, and Groq chain
 │
-├── utils/
+├── utils/               # Helper modules for YouTube transcript & PDF extraction
 │
-├── vector_db/
+├── vector_db/           # Local FAISS vector store persistence
 │
-├── frontend/
+├── frontend/            # React frontend application (deployed on Vercel)
 │
-├── requirements.txt
-└── README.md
+├── requirements.txt     # Python backend dependencies
+└── README.md            # Project documentation
 ```
 
-## ⚙️ Local Setup
+---
 
-### 1. Clone the repository
+## ⚙️ Local Setup & Installation
+
+### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/binitnayak/Askit-ai.git
 cd Askit-ai
 ```
 
-### 2. Create a virtual environment
+### 2. Backend Setup (FastAPI)
+
+Create a Python virtual environment:
 
 ```bash
 python -m venv .venv
 ```
 
-Activate it on Windows:
+Activate the virtual environment:
 
-```powershell
-.venv\Scripts\activate
-```
+- **Windows (PowerShell):**
+  ```powershell
+  .venv\Scripts\activate
+  ```
+- **macOS / Linux:**
+  ```bash
+  source .venv/bin/activate
+  ```
 
-### 3. Install dependencies
+Install backend dependencies:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure environment variables
-
-Create a `.env` file and add your required API key:
+Create a `.env` file in the root directory and add your Groq API key:
 
 ```env
-GROQ_API_KEY=your_groq_api_key
+GROQ_API_KEY=your_groq_api_key_here
 ```
 
-**Never commit your `.env` file or API keys to GitHub.**
+> ⚠️ **Security Note:** Never commit your `.env` file or secret API keys to GitHub.
 
-### 5. Start the backend
+Start the FastAPI development server:
 
 ```bash
 uvicorn backend.main:app --reload
 ```
 
-The backend will run at:
+- **Backend API URL:** `http://127.0.0.1:8000`
+- **Interactive Swagger UI:** `http://127.0.0.1:8000/docs`
 
-```text
-http://127.0.0.1:8000
+### 3. Frontend Setup (React)
+
+Open a new terminal window and run:
+
+```bash
+cd frontend
+npm install
+npm run dev
 ```
 
-## 🔑 API Documentation
+*(If running locally, ensure your frontend environment points to `http://127.0.0.1:8000`.)*
 
-Once the FastAPI backend is running, you can access the interactive API documentation at:
+---
 
-```text
-http://127.0.0.1:8000/docs
-```
+## 🎯 Example Questions to Try
 
-## 🎯 Example Questions
-
-After adding a YouTube video or document, users can ask:
+Once you load a YouTube video or upload a PDF document, try asking:
 
 ```text
 What is this video mainly about?
 
-What are the key points discussed?
+Summarize the key takeaways in bullet points.
 
 Can you explain the second point in simple words?
 
-What examples were mentioned?
+What specific examples or metrics were mentioned?
 ```
+
+---
 
 ## 🚀 What I Learned
 
-Building AskIt gave me practical experience with:
+Building AskIt provided hands-on experience with:
 
-* Understanding RAG architecture
-* Working with text extraction and chunking
-* Creating and using embeddings
-* Vector similarity search with FAISS
-* Integrating LLMs into an application
-* Building APIs with FastAPI
-* Connecting an AI backend with a React frontend
-* Deploying an AI application
+- Architecting end-to-end **RAG pipelines** from raw ingestion to LLM generation
+- Text extraction, cleaning, and chunking strategies for unstructured content
+- Generating dense embeddings and running fast similarity search with **FAISS**
+- Designing clean REST APIs with **FastAPI** and auto-generated OpenAPI docs
+- Connecting a Python AI backend with a **React** frontend and deploying to **Vercel**
+
+---
 
 ## 🔮 Future Improvements
 
-* User authentication
-* Support for more document formats
-* Better conversation memory
-* Streaming responses
-* Improved retrieval and ranking
-* More LLM provider options
-* Better error handling and monitoring
+- [ ] Streaming token-by-token LLM responses
+- [ ] User authentication and saved session history
+- [ ] Multi-document and multi-video knowledge bases
+- [ ] Support for additional file formats (`.docx`, `.txt`, `.md`, web URLs)
+- [ ] Hybrid search (BM25 + dense vector retrieval) with re-ranking
+- [ ] Configurable LLM provider selection and enhanced observability
+
+---
 
 ## 👨‍💻 Author
 
 **Binit Nayak**
 
-GitHub:
-https://github.com/binitnayak
-
-Project Repository:
-https://github.com/binitnayak/Askit-ai
+- **GitHub:** [https://github.com/binitnayak](https://github.com/binitnayak)
+- **Project Repository:** [https://github.com/binitnayak/Askit-ai](https://github.com/binitnayak/Askit-ai)
+- **Live Demo:** [https://askit-frontend.vercel.app/](https://askit-frontend.vercel.app/)
