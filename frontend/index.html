@@ -1,52 +1,67 @@
-<!-- <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AskIt — AI Knowledge Assistant</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
-</html> -->
-
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b0f19" />
 
-    <title>AskIt — AI Knowledge Assistant</title>
+    <title>AskIt — AI Knowledge Assistant for YouTube, PDFs &amp; Websites</title>
     <meta name="google-site-verification" content="LKkLu6b3RaJnt52fp5kufzuWPjUpHzVKwkHeh-gHFX8" />
-    <meta name="description" content="AskIt is an AI knowledge assistant that answers your questions instantly. Ask anything and get clear, helpful answers." />
+    <meta
+      name="description"
+      content="AskIt is an AI knowledge assistant to chat with YouTube videos, PDFs, DOCX, audio recordings, and websites. Get instant summaries, key points, quizzes, and flashcards."
+    />
     <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://askit-frontend.vercel.app/" />
 
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="AskIt" />
     <meta property="og:title" content="AskIt — AI Knowledge Assistant" />
-    <meta property="og:description" content="Ask anything and get instant answers with AskIt." />
+    <meta
+      property="og:description"
+      content="Chat with YouTube videos, PDFs, DOCX, audio, and websites. Get instant answers, summaries, quizzes, and flashcards with AskIt."
+    />
     <meta property="og:url" content="https://askit-frontend.vercel.app/" />
     <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="AskIt — AI Knowledge Assistant" />
+    <meta
+      name="twitter:description"
+      content="Chat with YouTube videos, PDFs, DOCX, audio, and websites using AskIt."
+    />
 
     <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
-      "name": "AskIt",
-      "applicationCategory": "UtilitiesApplication",
-      "description": "AskIt is an AI knowledge assistant.",
-      "url": "https://askit-frontend.vercel.app/"
-    }
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "AskIt",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Web",
+        "description": "AskIt is an AI knowledge assistant to chat with YouTube videos, PDFs, DOCX, audio recordings, and websites.",
+        "url": "https://askit-frontend.vercel.app/",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
     </script>
   </head>
   <body>
     <div id="root">
-      <!-- React load hone par yeh replace ho jayega, par Google ko yeh dikhega -->
-      <h1>AskIt — AI Knowledge Assistant</h1>
-      <p>AskIt is an AI knowledge assistant that helps you get quick, accurate answers to your questions.</p>
+      <main>
+        <h1>AskIt — AI Knowledge Assistant</h1>
+        <p>
+          AskIt helps you explore YouTube videos, PDFs, TXT, DOCX, audio files,
+          and websites using natural language Q&amp;A.
+        </p>
+        <ul>
+          <li>YouTube video Q&amp;A with clickable timestamps</li>
+          <li>PDF, TXT, DOCX, and audio transcription &amp; chat</li>
+          <li>Website and article reader</li>
+          <li>One-click summaries, key points, quizzes, and flashcards</li>
+        </ul>
+      </main>
     </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
