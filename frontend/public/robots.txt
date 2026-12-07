@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://askit-frontend.vercel.app/sitemap.xml
