@@ -26,12 +26,12 @@ Content → Text Extraction → Chunking → Embeddings → FAISS Vector Search 
 
 ## ✨ Key Features
 
-- 🎥 **YouTube Video Q&A:** Automatically fetches video transcripts and lets users query spoken content conversationally.
-- 📄 **Document Q&A:** Extracts and indexes text from uploaded PDF documents for instant semantic search.
-- 🔍 **Semantic Vector Search:** Uses Hugging Face embeddings paired with a FAISS vector store to retrieve the most relevant context chunks.
-- ⚡ **Fast LLM Inference:** Powered by Groq LLMs for low-latency, context-grounded responses.
-- 💬 **Follow-Up Conversations:** Supports natural follow-up questions to dive deeper into specific topics or examples.
-- 🌐 **Full-Stack Deployment:** Decoupled FastAPI backend and React frontend hosted on Vercel.
+- 🎥 **YouTube Video Q&A:** Automatically fetches video transcripts (with Gemini fallback) and turns timestamps into clickable links.
+- 🌐 **Website & Article Reader:** Paste any public article or documentation URL to extract and chat with its content.
+- 📄 **Docs, Audio & Pasted Text:** Supports PDF, TXT, DOCX, pasted transcripts, and audio files (MP3/WAV/M4A/OGG/WEBM) via Groq Whisper.
+- ⚡ **Streaming AI Answers & Study Mode:** Token-by-token streaming Groq responses plus one-click Summaries, Key Points, 5-MCQ Quizzes, and Flashcards.
+- 🎤 **Voice Input & Export:** Ask questions using the microphone button and export full conversations as Markdown.
+- 🚀 **Full-Stack Deployment:** Decoupled FastAPI backend on Render and React frontend on Vercel.
 
 ---
 
@@ -202,10 +202,10 @@ Building AskIt provided hands-on experience with:
 
 ## 🔮 Future Improvements
 
-- [ ] Streaming token-by-token LLM responses
-- [ ] User authentication and saved session history
+- [x] Streaming token-by-token LLM responses
+- [x] Support for additional file formats (`.docx`, `.txt`, audio, web URLs)
+- [ ] Permanent PostgreSQL storage & user authentication
 - [ ] Multi-document and multi-video knowledge bases
-- [ ] Support for additional file formats (`.docx`, `.txt`, `.md`, web URLs)
 - [ ] Hybrid search (BM25 + dense vector retrieval) with re-ranking
 - [ ] Configurable LLM provider selection and enhanced observability
 
